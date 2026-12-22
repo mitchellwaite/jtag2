@@ -1,4 +1,5 @@
-"""W3: JTAG2 stage 0 (`payload.bin`) and stage-1 chain (`jtag2.bin` addon).
+"""W3: JTAG2 stage 0 (`payload.bin`) and stage-1 chain (`jtag2raw.bin` for xeBuild's
+[rawpatch], the default carrier; or the `jtag2.bin` addon, the fallback; PLAN.md §4.3).
 
 Everything that FullChain already has comes from FullChain, by import:
 - Stage 0 is `dma.build_stack_payload`, with its module constants pointed at
@@ -57,13 +58,15 @@ Variants, each written as `payload.bin` + `jtag2.bin` in `out/w3/<name>/`:
             block's spare pages) instead of the addon: `payload.bin` + `jtag2raw.bin`.
             Stage 0 differs from h3kv's only in the map address and the copy source
 
-Carrier (PLAN.md §4.3): `jtag2.bin` = FFFFFFFF (ends patch set 4 where the
-stock file did), zero padding, the chain at NAND CHAIN_NAND, then FFFFFFFF
-(stripped by xeBuild). xeBuild's append is modelled with
-`jtag2pa.append_addons`. `-a jtag2` must be the last addon. Give the names
-of any addons that go before it. The raw variants need no addon:
-`jtag2raw.bin` is the chain itself, and the version folder's ini gets
-`[rawpatch]` `jtag2raw.bin,0xF7D000` (build_image.py).
+Carriers (PLAN.md §4.3):
+- Default, the raw variants (`h3kvraw`): `jtag2raw.bin` is the chain itself.
+  The version folder's ini gets `[rawpatch]` `jtag2raw.bin,0xF7D000`
+  (build_image.py). No addon.
+- Fallback, the addon: `jtag2.bin` = FFFFFFFF (ends patch set 4 where the
+  stock file did), zero padding, the chain at NAND CHAIN_NAND, then FFFFFFFF
+  (stripped by xeBuild). xeBuild's append is modelled with
+  `jtag2pa.append_addons`. `-a jtag2` must be the last addon. Give the names
+  of any addons that go before it.
 
 usage: python jtag2_chain.py [bin_dir] [out_dir] [addon_before_jtag2 ...]
 """

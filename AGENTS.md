@@ -16,8 +16,10 @@ hypervisor exploit, then hand off to xeBuild's existing freeboot and its
 patched second chain.
 
 The first target is the user's Falcon. The preferred route needs no xeBuild
-source changes, only custom input files: `smc.bin`, `payload.bin`, the
-`jtag2.bin` addon (`-a jtag2`) and `_jtag.ini`.
+source changes, only custom input files: `smc.bin`, `payload.bin`,
+`jtag2raw.bin` and `_jtag.ini`, whose `[rawpatch]` line places the chain.
+The fallback replaces `jtag2raw.bin` with the `jtag2.bin` addon
+(`-a jtag2`); see PLAN.md §4.3.
 
 ## Layout
 

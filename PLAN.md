@@ -13,7 +13,7 @@ change, not its source:
 | `_jtag.ini`, `[falconbl]` lines 4–5 | `cf_4532`/`cg_4532` become `cf_17559`/`cg_17559` (`0883e155`/`10fbc84d`), so the first chain boots retail 17559 |
 | `smc.bin` (data dir) | the existing JTAG SMC with two DMA table words changed, plus a small delay patch (recommended) |
 | `bin/payload.bin` | new 0x200-byte stage 0: the Xbox360FullChain SMC-target stage 0, retargeted |
-| `bin/jtag2.bin`, passed with `-a jtag2` (last addon) | new addon: a leading `FFFFFFFF` ends patch set 4, then the stage-1 ROP chain. `patches_falcon.bin` stays stock |
+| `jtag2raw.bin` (version folder), placed by `_jtag.ini` `[rawpatch]` `jtag2raw.bin,0xF7D000` | new: the stage-1 ROP chain, written by xeBuild into the SMC config block's free pages (§4.3). The patch area stays stock. Changed 2026-12-22. Fallback: the `bin/jtag2.bin` addon, passed with `-a jtag2` (last addon) |
 | `freeboot.bin` | **unchanged**: xeBuild's built-in one, patched as usual |
 | second chain (`cb_5771`, `cd_8453`, 17559 CF/CG, HV/kernel patches) | **unchanged** |
 
@@ -46,6 +46,7 @@ The JTAG SMC supplies the DMA that FullChain only models in its emulator.
 | 0x95000 | virtual fuses (0x60) | freeboot, copied to 0x01003000 |
 | 0x95060 | XeLL (0x40000) | freeboot |
 | 0xD5060 | ini lines 6–7: CB 5771, CD 8453 (paired) | second boot |
+| 0xF7C000 | SMC config (0x400, padded with FF to 0x1000; `addSmcConfig`, `image_write.c:984`), block 0x3DF | the SMC |
 
 ### The SMC JTAG hack (`SMC_blobs/SMCaud.bin`, `SMCfzj.bin`)
 
@@ -150,8 +151,10 @@ saved r31/LR, and the caller frames are above them. The RTC reply lands at
    `HalQueryRealTimeClock`, which sends SMC 0x04.
 4. The SMC DMAs NAND 0x200 (stage 0) to PA 0x873E00, waits, then replies.
 5. `HalSendSMCMessage` returns into stage 0. Stage 0 maps the NAND
-   0x90000–0x9FFFF window, copies the stage-1 chain (the `jtag2` addon, in
-   the patches slot) onto the Phase1 stack and pivots to it.
+   0xF70000–0xF7FFFF window and copies the stage-1 chain onto the Phase1
+   stack: `[rawpatch]` put it at 0xF7D000, in the SMC config block (§4.3).
+   Then stage 0 pivots to it. With the addon fallback, the window is
+   0x90000 and the chain is at 0x92000.
 6. The chain sets thread-0 affinity, allocates the temp page (PA
    0x04010000) and copies a small HV stub into it. It then builds an
    extended key vault holding the crafted IPTV key in the temp page, loads
@@ -199,8 +202,12 @@ saved r31/LR, and the caller frames are above them. The RTC reply lands at
 ### 4.2 Stage 0 (`payload.bin`, 0x200)
 
 This is FullChain's `dma.build_stack_payload` with two parameters changed:
-the map address becomes `0xC8090000` (it was `0xC8F90000`), and the memcpy
-source becomes `0x7FED0000 + (chain NAND offset − 0x90000)`. FullChain's page
+- The map address (FullChain's is `0xC8F90000`) becomes `0xC8000000` plus the
+  chain's 64 KB window: `0xC8F70000` for the `[rawpatch]` carrier,
+  `0xC8090000` for the addon.
+- The memcpy source becomes `0x7FED0000 + (chain NAND offset − window)`.
+
+FullChain's page
 already fits (it uses 0x1DC of the 0x200 bytes). Because it isn't the built-in
 payload, xeBuild copies it verbatim.
 
@@ -224,9 +231,42 @@ flash with 32-bit loads only; `memcpy` uses 8-byte `ld` and `dcbt`.
   ROP, so data above the ROP is never overwritten. The memory below the copy
   is the same unused Phase1 stack FullChain already uses as scratch. Keep
   r1's start (0x3A06D000 + 0x29F8) and check that `base + len < 0x3A074000`.
-- **Carrier**: an addon patch, `bin/jtag2.bin`, passed with `-a jtag2`. The
-  stock `patches_falcon.bin` is left untouched.
-- **How xeBuild places it** (`build.c` `appendAddonPatches`,
+- **Carrier: xeBuild's `[rawpatch]`** (the default since 2026-12-22, the
+  user's call after H3kvraw passed). The version folder's `_jtag.ini` gets a
+  `[rawpatch]` section with `jtag2raw.bin,0xF7D000`. `jtag2raw.bin` is the
+  chain itself and goes in that folder. Variant `h3kvraw`.
+  - **How xeBuild places it**:
+    - It reads the file from the `-f` folder (`loadInputFile`,
+      `build.c:724`).
+    - It copies the file into the image after the SMC config and the FS
+      table (`build.c:4033`). The only check is that it ends within the user
+      area.
+    - `finalizeImage` computes the ECD for every page that isn't blank.
+    - The section must come before another `[` section: the parser ends a
+      section at the next `[` (`filelist_ini.c:676`). A `-8 name,offset`
+      command-line option also exists.
+  - **The room**:
+    - 0xF7D000 is in the SMC config block (0x3DF, `SMCCFG_OFFSET_16M`
+      0xF7C000), just past xeBuild's 0x1000-byte config page.
+    - From there to 0xF80000, where the bad-block spare area starts, is
+      0x3000 bytes. The chain is 0x27F4.
+    - Nothing in the 17559 kernel or xam builds an address there (scan,
+      STATUS.md).
+  - **The pages' spare**: FF except for the ECD, so the block type is 0x3F.
+    The ECD follows the kernel's rule, which includes the block type
+    (`SfcxEncodeECC`). H3kvraw reads them fine.
+  - **Stage 0** maps the 0xF70000 window. The HV stub reads freeboot in real
+    mode, so it doesn't use the window.
+  - **No addon**: the patch area is stock, and there's no addon-order rule.
+  - **Limits**:
+    - 16 MB small-block NAND only (the Falcon). Other NAND types keep the
+      config elsewhere (W6).
+    - Update mode builds through the same `buildFlash`, so a `[rawpatch]` in
+      the version ini should survive `xebuild update` (inferred; W6).
+- **Fallback carrier: the `jtag2` addon** (the carrier until H3kvraw; H3kv
+  proved it on hardware). An addon patch, `bin/jtag2.bin`, passed with
+  `-a jtag2`. The stock `patches_falcon.bin` is left untouched.
+- **How xeBuild places the addon** (`build.c` `appendAddonPatches`,
   `mode_build.c:339`):
   1. It copies the patches file minus its last word (set 4's `FFFFFFFF`).
   2. It appends each `<name>.bin` from the bin dir, in order: command-line
@@ -242,7 +282,7 @@ flash with 32-bit loads only; `memcpy` uses 8-byte `ld` and `dcbt`.
     freeboot nor the CD's patch applier ever sees the chain.
   - The chain is in the same 64 KB window as freeboot (0x90000), so one
     `MmMapPCISpace` serves both.
-- **Rules**:
+- **Addon rules**:
   - `-a jtag2` must be the **last** addon. Anything after it lands past set
     4's terminator and is silently not applied. Put every addon on the
     command line with `jtag2` last, and none in options.ini (ini addons come
@@ -271,15 +311,10 @@ flash with 32-bit loads only; `memcpy` uses 8-byte `ld` and `dcbt`.
   - The data alone is 0x9FC, and each FullChain `m_call_func` is 0x1C0.
   - Fitting 0xC00 would need new, more compact 17559 call gadgets in place of
     FullChain's proven ones. Not worth it for the first test.
-- **Fallback carriers**, if the budget breaks:
-  - (a) xeBuild's `[rawpatch]`. The version ini gets `jtag2raw.bin,0xF7D000`,
-    which puts the chain in the SMC config block (0x3DF), past xeBuild's
-    0x1000-byte config page. xeBuild computes the pages' ECC. Stage 0 then
-    maps the 0xF70000 window. That's two words of stage 0, and no addon.
-    Variant `h3kvraw` (W5 H3kvraw). It needs no source change and no
-    post-build step. Changed 2026-12-22: this replaces the post-build
-    `nand.patch_pages` step (STATUS.md, "Chain in the SMC config block?").
-  - (b) A fixed file slot in xeBuild-reBuild under `XEBUILD_FIXES`. That's
+- **If the chain outgrows both**:
+  - Start it at 0xF7C400, right after the 0x400-byte config. That gives
+    0xC00 more room, but those pages already have xeBuild's spare.
+  - Or a fixed file slot in xeBuild-reBuild under `XEBUILD_FIXES`. That's
     the right home for a release, but it is a source change.
 
 ### 4.4 HV landing: freeboot instead of XeLL
@@ -361,7 +396,8 @@ byte, stalls 1.5 s (`KeStallExecutionProcessor`) and goes on to the IPTV
 call as before. Dropped: `XeKeysExCreateKeyVault`, the game-region key,
 the image mapping and both `HvxKeysExSetKey` calls. The vault lives only in
 HV memory. Nothing writes it to flash, and freeboot's reboot discards it.
-`jtag2.bin` is now console-unique, because of those 0x20 derived bytes.
+The chain (`jtag2raw.bin`, or `jtag2.bin` for the addon) is now
+console-unique, because of those 0x20 derived bytes.
 
 ## 5. Work items
 
@@ -445,29 +481,39 @@ Xbox360FullChain modules rather than copying them.
   at the JTAG2 window.
 - The chain is sliced out of `iptv.build_chain_words`. The new blocks (the
   stub memcpy and the markers) use FullChain's `m_call_func`.
-- The window (0x90000), chain NAND offset (0x92000) and layout are fixed.
+- The window, chain NAND offset and layout are fixed:
+  - `[rawpatch]` (`h3kvraw`, the default): window 0xF70000, chain at
+    0xF7D000;
+  - addon: window 0x90000, chain at 0x92000.
 - Variants, each a `payload.bin` + `jtag2.bin` pair: `h2` (up to D3, no
   overflow), `h3` (freeboot landing) and `h3post` (POST stub landing).
   XeLL comes from freeboot with eject, so there's no XeLL landing.
+  - `h3kvraw` is `h3kv`'s chain as `jtag2raw.bin`, with its own stage 0.
 - Inputs: the stock `patches_falcon.bin` and any addons that go before
   `jtag2`.
-- Outputs: `payload.bin` and `jtag2.bin`.
+- Outputs: `payload.bin` and `jtag2.bin`, or `jtag2raw.bin` for `h3kvraw`.
 - Asserts:
   - Stage 0 ≤ 0x200, with LR at +8.
   - `jtag2.bin` is a multiple of 4, starts with `FFFFFFFF` and ends with an
     explicit `FFFFFFFF`.
   - The padding isn't negative, and (patches − 4) + addons + 8 ≤ 0x4000.
   - The chain is inside the window, and within the stack bound.
+  - `h3kvraw`: the chain ends by 0xF80000, and stage 0 differs from
+    `h3kv`'s only in the map address and the copy source.
 
 **W4. Offline build**: copy `XeBuild/_build` to an untracked work dir. Add a
 version folder made from `17559/` with the edited `_jtag.ini` and the bin
 files; check that xeBuild accepts a non-numeric folder name.
 
-- Build: `xeBuild -t jtag -c falcon -f <folder> -d <data> [other -a ...] -a jtag2 out.bin`.
+- Build (`[rawpatch]`, the default): `xeBuild -t jtag -c falcon -f <folder> -d <data> [-a ...] out.bin`,
+  with `jtag2raw.bin` in `<folder>` and the `[rawpatch]` line in its
+  `_jtag.ini`. The log has "[rawpatch] (1): 'jtag2raw.bin' copied to offset
+  0xf7d000".
+- Build (addon): `xeBuild -t jtag -c falcon -f <folder> -d <data> [other -a ...] -a jtag2 out.bin`.
 - Check the log for: external payload, "jtag hack found in SMC binary",
   17559 in both CF slots, the LDV, the pairing bytes (top 3 not all zero), any slot overflow, and "added 0x… bytes to
-  patches via N external patch files". Then check that the chain bytes sit at
-  the generator's NAND offset.
+  patches via N external patch files" (addon only). Then check that the
+  chain bytes sit at the generator's NAND offset.
 - Decode the image and check every offset in §2. Decrypt the JTAG CF slot
   (1BL key) and run `w1_zeropair.py` on it: slot byte 0, word 0.
 - Use `_build/xeBuild.exe` (1.22). The reBuild source is 1.21.810, so
@@ -489,10 +535,13 @@ files; check that xeBuild accepts a non-numeric folder name.
 | H3m | after H3 ended on DF: chain `h3map`, `h2` up to `HvxCreateImageMapping`, then POST its status's low byte and `DbgBreakPoint` (`out_h3map.bin`) | 0x6A, then 56 (0xC0000156: the HV's MFG mode refuses ATTU; STATUS.md, H3 diagnosis) or another status byte. 00 would mean the mapping works |
 | H3kv | after H3m: chain `h3kv`, the ex-KV route (§4.6), landing on freeboot (`out_h3kv.bin`); power on with eject | 0x6A, D2, 00 (the vault load's status, held 1.5 s), D3, then 10 11 from the HV stub and XeLL. 0A: the HV refused the vault; 02: a flag gate; 00 then DF: the IPTV call still returned. If it stops after D3, `h3kvpost` (`out_h3kvpost.bin`): DE means the HV ran our code |
 | H4 | the same image, power button | freeboot reboots into patched 17559 and DashLaunch |
-| H3kvraw | after H3kv passed: `h3kv`'s chain carried by `[rawpatch]` at NAND 0xF7D000, not the addon (`out_h3kvraw.bin`, §4.3 fallback (a)); power button, then eject | as H3kv and H4: the dashboard, and XeLL on eject. Stuck at 0x6A with no D-code: stage 0's read through the 0xF70000 window failed. Reflash `out_h3kv.bin` |
+| H3kvraw | after H3kv passed: `h3kv`'s chain carried by `[rawpatch]` at NAND 0xF7D000, not the addon (`out_h3kvraw.bin`, §4.3 carrier); power button, then eject | as H3kv and H4: the dashboard, and XeLL on eject. Stuck at 0x6A with no D-code: stage 0's read through the 0xF70000 window failed. Reflash `out_h3kv.bin` |
 
 **W6. Later**: Zephyr and Jasper (same falcon-family SMCs, their own CBs),
 Xenon (analyse the `SMCx` hook), and native xeBuild-reBuild support.
+Also check that `xebuild update` keeps the `[rawpatch]` line, and find the
+`[rawpatch]` offset for each other NAND type: its SMC config block and
+window.
 
 ## 6. Risks
 
@@ -504,8 +553,9 @@ Xenon (analyse the `SMCx` hook), and native xeBuild-reBuild support.
 | 17559 doesn't boot from the 5770 CB/CD | H1 with a clean SMC | out of scope for this plan; try other zero-paired CB/CD |
 | A retail 17559 boot blows fuses | (must never happen) | W1.6: at boot, only `XeKeysLockSystemUpdate`, after the trigger, gated by BldrFlags 0x4000 set and 0x8000 clear. Every boot that gets past the trigger point reaches it: H1, and any H2 that misses. CD 5770 sets 0x4000 from the CF header and 0x8000 when the CF's pairing/LDV word matches; zero-paired, it matches 0. So the JTAG CF needs word 0. xeBuild zeroes it on load; W4 checks the image. Past the kernel, a zero-paired boot sets HV status 0x8, and xam launches `MfgBootLauncher.xex` instead of the dash (`w1_mfg.py`). xam imports no fuse export. `MfgBootLauncher.xex` isn't checked; the user's call is that it does nothing without a manufacturing environment. No network or update media, because titles can call the exported fuse functions |
 | SFCX registers are rewritten before the trigger | memory corruption at the trigger | W1.3 |
-| The chain outgrows the patches slot | generator assert | fallback carrier (§4.3) |
-| An addon is placed after `jtag2` and silently dropped | W4 log and offset check | `-a jtag2` last, no options.ini addons |
+| The chain outgrows its room (0x3000 bytes in the SMC config block; the patches slot for the addon) | generator assert | §4.3 "If the chain outgrows both" |
+| Something erases or rewrites SMC config block 0x3DF at run time | the next boot stops at 0x6A with no D-code | reflash. No 17559 kernel or xam code builds that address (scan); not ruled out: a writer that computes it from the flash geometry, or the SMC writing its own config |
+| An addon is placed after `jtag2` and silently dropped (addon carrier only) | W4 log and offset check | `-a jtag2` last, no options.ini addons |
 | freeboot hangs catching threads | H3: chain markers all posted, no XeLL | processors start before the trigger; check the IPI path; use the POST-stub landing |
 
 ## 7. Test setup

@@ -38,10 +38,10 @@ Last updated: 2026-12-22
   H3 and H4. The route is: zero-paired 5770 chain and retail 17559, the
   SMC's DMA at the RTC query, the kernel ROP, an extended key vault holding
   the crafted IPTV key, the IPTV overflow, the HV stub, then xeBuild's
-  freeboot and its patched second chain. xeBuild is unchanged: the inputs
-  are `smc.bin`, `payload.bin`, `jtag2.bin` (`-a jtag2`) and `_jtag.ini`.
-  `jtag2.bin` holds 0x20 bytes derived from the CPU key, so each console
-  needs its own.
+  freeboot and its patched second chain. xeBuild is unchanged: H3kv's
+  inputs were `smc.bin`, `payload.bin`, `jtag2.bin` (`-a jtag2`) and
+  `_jtag.ini`. The chain holds 0x20 bytes derived from the CPU key, so each
+  console needs its own.
 - **The chain also works from the SMC config block** (2026-12-22, the
   user's report): `out_h3kvraw.bin` boots to the dashboard and to XeLL on
   the first try. It's `h3kv` with the chain moved out of the patch area by
@@ -50,7 +50,9 @@ Last updated: 2026-12-22
   spare on those pages doesn't stop them.
   - The inputs are `smc.bin`, `payload.bin`, `jtag2raw.bin` and `_jtag.ini`
     with a `[rawpatch]` line. There's no addon and no addon-order rule.
-  - Which carrier becomes the default is open (Next).
+  - **This is the default carrier now** (2026-12-22, the user's call:
+    "for now, yes make it the default"). The `jtag2` addon is the
+    fallback. Both work on hardware.
 - FullChain's `mfg-mode` branch, reviewed 2026-12-22, uses the same sealed
   vault, but as a flash file that Phase1 loads. On 17559 in MFG mode there
   is no way to fill the IPTV slot without a vault sealed with the CPU key
@@ -160,6 +162,14 @@ Last updated: 2026-12-22
   the SMC config block. It replaces the post-build `nand.patch_pages` step:
   `[rawpatch]` needs only xeBuild inputs, and xeBuild computes the ECC. At
   the user's request it is built as `h3kvraw`, and W5 gets row H3kvraw.
+- 2026-12-22 (plan change, the user's call after H3kvraw passed: "for now,
+  yes make it the default"): `[rawpatch]` is the default carrier and the
+  `jtag2` addon is the fallback. The changes:
+  - PLAN.md: §1, §3 step 5, §4.2 and §4.3 (the carrier first, then the
+    addon), W3, W4, W6, and the §6 risks. §2 gets the SMC config row.
+  - AGENTS.md's goal line names the new input files.
+  - The tools already build both. `jtag2_chain.py`'s docstring now names
+    the default.
 - 2026-12-22 (plan change, after the user asked "There's no other way to
   set the IPTV keys that you can investigate?"): the chain sets IPTV slot
   0x103 by loading an extended key vault built with the CPU key, not by
@@ -294,7 +304,7 @@ never gets this far: freeboot takes over at the RTC query.
 
 1. Your review of the W1 answers, the HV-stub plan change, the
    zero-pairing correction and the ex-KV route.
-2. Reliability, your call: cold-boot `out_h3kv.bin` about ten times on the
+2. Reliability, your call: cold-boot `out_h3kvraw.bin` about ten times on the
    power button and a few times on eject, from full power-off. Report any
    boot that doesn't reach the dashboard or XeLL, with its POST codes, and
    whether DashLaunch loads (H4's pass condition). A late DMA would show as
@@ -302,11 +312,9 @@ never gets this far: freeboot takes over at the RTC query.
 3. Make the build usable without this folder's layout: read the CPU key
    from the xeBuild data folder the build uses, not `nand_data/`, and
    write the steps down for a user (not started).
-4. W6: Zephyr, Jasper, Xenon, and native xeBuild-reBuild support (PLAN.md).
-5. Your call: make `[rawpatch]` (`h3kvraw`) the default carrier instead of
-   the `jtag2` addon. Both work on hardware. If so, PLAN.md §4.3 changes,
-   and the reliability run (2) and W6's `xebuild update` check use
-   `out_h3kvraw.bin`.
+4. W6: Zephyr, Jasper, Xenon, and native xeBuild-reBuild support. Also
+   whether `xebuild update` keeps the `[rawpatch]` line, and the
+   `[rawpatch]` offset for each other NAND type (PLAN.md).
 
 ## Milestones
 
