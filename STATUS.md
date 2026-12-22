@@ -170,6 +170,41 @@ Last updated: 2026-12-22
   - AGENTS.md's goal line names the new input files.
   - The tools already build both. `jtag2_chain.py`'s docstring now names
     the default.
+- 2026-12-22 (plan change: PLAN.md §4.7 is new, and W6 points to it). The
+  user asked for a native `jtag2` type: the JTAG code path and patch sets,
+  with the chain after the SMC config.
+  - Dropped at the user's suggestion: a first sketch that sealed the whole
+    vault at build time on block 0x3DC, with the chain copying it from
+    flash. It was never built.
+  - The plan instead keeps building the vault on the fly, as `h3kvraw`
+    does.
+  - A script check showed only the chain's 0x20 vault bytes depend on the
+    CPU key, so xeBuild needs only to fill them, with the two
+    `XeCryptHmacSha` calls `kvEncrypt` already makes.
+  - Then the user's adjustments, made to §4.7:
+    - The SMC ships as modified blobs that won't change, so xeBuild
+      doesn't patch it (only a check is left).
+    - The jtag2 ini has no `[rawpatch]`: xeBuild places the chain.
+    - xeBuild has the stage 0 and the chain built in, as classic JTAG's
+      payload, and files override them.
+  - From this, the JTAG CF/CG now come from the system update in xeBuild,
+    so the version folder only needs `_jtag2.ini`. The plan also flags that
+    the built-in arrays put FullChain-derived bytes into xeBuild-reBuild,
+    so publishing it needs the user's OK.
+- 2026-12-22 (plan change: PLAN.md §4.8, W7 and a §6 risk row are new).
+  The user's request is an optional phase 2 once JTAG2 is complete: the
+  first chain gets a zero-paired split CB (such as 5774), so it boots
+  whatever LDV is fused.
+  - Checked by script: the 5774 CB_A/CB_B/CD are in `bl_blobs/` with
+    pairing 0, and the split first chain fits before the JTAG CF at
+    0x70000 (it ends at 0x6E76A).
+  - It needs xeBuild-reBuild changes: a CB_B slot in the JTAG layout, and
+    glitch2m's zero-paired CB_B encryption.
+  - The fuse paths have to be redone for CD 5774 before any build.
+- 2026-12-22 (the user): Xbox360FullChain is by a friend of the user's,
+  and they'll sort out attribution before publishing. AGENTS.md's rule
+  stands until then: nothing derived from FullChain is published without
+  the user's OK (PLAN.md §4.7, Licence).
 - 2026-12-22 (plan change, after the user asked "There's no other way to
   set the IPTV keys that you can investigate?"): the chain sets IPTV slot
   0x103 by loading an extended key vault built with the CPU key, not by
@@ -312,9 +347,27 @@ never gets this far: freeboot takes over at the RTC query.
 3. Make the build usable without this folder's layout: read the CPU key
    from the xeBuild data folder the build uses, not `nand_data/`, and
    write the steps down for a user (not started).
-4. W6: Zephyr, Jasper, Xenon, and native xeBuild-reBuild support. Also
-   whether `xebuild update` keeps the `[rawpatch]` line, and the
-   `[rawpatch]` offset for each other NAND type (PLAN.md).
+4. Native `-t jtag2` in xeBuild-reBuild (PLAN.md §4.7, planned, not
+   started). It's an xeBuild source change, so it needs your go-ahead
+   (AGENTS.md). The steps:
+   - The generator writes `_jtag2.ini` (no `[rawpatch]`) and the built-in
+     stage 0 and chain (with its `JTG2` trailer), both as files and as C
+     arrays.
+   - The C changes go under `XEBUILD_FIXES`. xeBuild fills the chain's 0x20
+     vault bytes and places the chain after the SMC config itself. It
+     takes the JTAG CF/CG from the system update.
+   - The SMC is `smc_jtag2.py`'s shipped blob; xeBuild only checks it.
+   - Proof: the native image equals `out_h3kvraw.bin` apart from the
+     build-time parts, and `image_check_j2.py h3kvraw` passes on it.
+5. W6: Zephyr, Jasper, Xenon. Also whether `xebuild update` keeps the
+   `[rawpatch]` line, and the `[rawpatch]` offset for each other NAND type
+   (PLAN.md).
+6. Optional phase 2, after JTAG2 is complete (PLAN.md §4.8, W7). The first
+   chain is a zero-paired split CB (CB_A/CB_B 5774), so it boots whatever
+   CB LDV is fused (the user's statement; W7.1 checks it).
+   - The static fuse checks (W7.1 to W7.3) come before anything is built.
+   - AGENTS.md's fuse rule names CD 5770, so it needs a CD 5774 line first
+     (your file).
 
 ## Milestones
 

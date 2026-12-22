@@ -399,6 +399,170 @@ HV memory. Nothing writes it to flash, and freeboot's reboot discards it.
 The chain (`jtag2raw.bin`, or `jtag2.bin` for the addon) is now
 console-unique, because of those 0x20 derived bytes.
 
+### 4.7 Native `-t jtag2` in xeBuild-reBuild (planned, not started)
+
+The user asked for a `jtag2` image type (2026-12-22). It runs xeBuild's
+JTAG code path with the stock patch sets, and builds what
+`build_image.py h3kvraw` builds today:
+`xeBuild -t jtag2 -c falcon -d <data> -f 17559`.
+- **Placement:** xeBuild places the chain itself. The ini has no
+  `[rawpatch]` and there's no `-a jtag2`.
+- **Built in:** the stage 0 and the chain are built into the exe, as
+  classic JTAG's payload and freeboot are, and files can override them.
+- **The SMC** is a shipped file. xeBuild doesn't patch it.
+- **Per console:** the only step is xeBuild filling the chain's 0x20 vault
+  bytes (§4.6) from the CPU key.
+
+The vault is still built in RAM at run time, so nothing new goes on flash.
+
+**Only those 0x20 bytes depend on the CPU key.** Checked by script
+(2026-12-22): `h3kv`'s chain built with two fake CPU keys differs only at
+chain+0x2758..0x2778, the digest and the RC4 key (`DATA["extra"]`). Those
+bytes are `exkv.material` of the chain's own key bytes (chain+0x1F0C,
+0x720 bytes).
+
+**What ships.** Our tools generate these, and they're the same for every
+console:
+- **The SMC:** `smc_jtag2.py`'s patched `SMCfzj` and `SMCaud`. They won't
+  change. The user puts the right one in the data folder as `smc.bin`, as
+  today.
+- **`_jtag2.ini`** in the version folder: `_jtag.ini` with `[falconbl]`
+  lines 4-5 naming `cf_17559.bin` and `cg_17559.bin` (CRCs as lines 8-9).
+  It has no `[rawpatch]`.
+- **`defJtag2Payload`** (0x200 bytes, `h3kvraw`'s stage 0) and
+  **`defJtag2Chain`**, as C arrays in `build.c` next to `defJtagPayload`:
+  - The chain is `h3kvraw`'s with the 0x20 bytes zeroed, then a 0x10-byte
+    big-endian trailer: magic `JTG2`, the key offset, the key length and
+    the fill offset.
+  - A generator step writes the arrays.
+  - `tools/re/split.py` owns the file boundaries, so there's no new source
+    file.
+
+**xeBuild-reBuild changes**, all under `XEBUILD_FIXES`. About 120 lines of
+C, plus the generated arrays:
+1. **`-t jtag2`** sets `BUILD_JTAG` and a new `xb.jtag2`, as `glitch2m`
+   does for glitch. It must be tested before `jtag`: today
+   `strnicmp(…, "jtag", 4)` already accepts `jtag2` as plain JTAG
+   (`mode_build.c:220`).
+2. **The ini** is `_jtag2` instead of `_jtag` (`mode_build.c:544`).
+3. **The JTAG CF/CG** fall back to the system update (`suGetCF` and
+   `suGetCG`), as the paired CF/CG already do (`build.c:1805-1817`). So the
+   version folder needs no plain CF/CG files. They still load as
+   `FILE_JTAG_CF` and `FILE_JTAG_CG`, so `checkBl` zeroes the JTAG CF's
+   pairing and LDV as before (the fuse-safety rule; W4 still checks it in
+   the image).
+4. **Stage 0 and the chain:**
+   - Each is loaded from `<version>/bin/payload_jtag2.bin` and
+     `bin/jtag2chain.bin`, else the built-in array, with a log line. That's
+     the way `FILE_PAYLOAD` and `FILE_FREEBOOT` work (`loadBinFile`, then
+     `useBuiltIn`; `build.c:1899-1914`).
+   - Override both or neither: the stage 0's copy count is the chain's
+     length.
+   - The stage 0 goes where the payload goes (NAND 0x200). The JTAG
+     payload-size patch touches only the built-in King Kong payload
+     (`build.c:3046`), so it leaves the stage 0 alone.
+5. **The fill**, in `buildFlash` just before its `[rawpatch]` loop
+   (`build.c:4033`):
+   - Check the trailer: magic, key and fill inside the chain, a key
+     length of at most 0x1138 − 0xA18, the fill bytes all zero.
+   - Build the plaintext: 0x4000 zero bytes with the key at 0xA18.
+   - digest = `XeCryptHmacSha(cpuKey, pt+0x10, 0x3FF0, 07 12)` and
+     RC4 key = `XeCryptHmacSha(cpuKey, digest)`: the two calls in
+     `kvEncrypt` (`keys.c:763`), without its salt `memcpy`.
+   - Self-check: RC4 a copy of the vault under that key, and test it as
+     `kvHashOk` does (`keys.c:785`).
+6. **The placement:** `memcpy` the filled chain, without the trailer, into
+   `xb.hdr` at `xb.smcConfigOffset + 0x1000`, with a log line. That's what
+   `[rawpatch]` does, so the pages get the same FF spare and the same ECC
+   from `finalizeImage` as `h3kvraw`'s.
+7. **Guards.** Refuse to build unless:
+   - the kernel is 17559 (the chain's addresses are 17559's);
+   - the NAND is 16 MB small-block (the offset is `SMCCFG_OFFSET_16M` +
+     0x1000; the others come later, W6);
+   - the CPU key is loaded;
+   - the SMC holds the jtag2 DMA target, PA 0x00873E00. That's a check
+     only: a classic SMC would DMA the stage 0 to King Kong's PA.
+8. **Untouched:** the patch sets, freeboot, the second chain, and the
+   classic JTAG type.
+9. **Housekeeping:** the README's fixes list, `make check` still
+   byte-matching with the fixes off, and `make win32fixes`.
+
+**Generator side** (`jtag2_chain.py`): write `payload_jtag2.bin`,
+`jtag2chain.bin` and the C arrays. Assert that:
+- filling the template with the console's material gives `jtag2raw.bin`
+  byte for byte;
+- with two fake CPU keys, only the 0x20 bytes differ.
+
+**Later.** In `xebuild update`, the console info gives only "JTAG"
+(`consoleinfo.c:219`), so update would pick `_jtag.ini` and build a classic
+JTAG image. It should use guard 7's SMC test to pick `_jtag2`
+(`mode_update.c:850`).
+
+**Proof.** The native build of the user's Falcon must equal
+`out_h3kvraw.bin`, except for the build-time parts (crl, dae, secdata and
+FS-table timestamps). `image_check_j2.py h3kvraw` must pass on it
+unchanged.
+
+**Licence.** Built-in arrays put FullChain-derived bytes (the stage 0, and
+the chain with the crafted key) into xeBuild-reBuild's source and exe.
+Xbox360FullChain is by a friend of the user's, and the two will settle its
+attribution before anything is published (the user, 2026-12-22). Until
+then, don't publish xeBuild-reBuild with the arrays, or any other
+FullChain-derived work, without the user's OK (AGENTS.md). Without the
+arrays, the C code is generic.
+
+**Dropped (2026-12-22):** sealing the whole vault at build time and putting
+it on flash at block 0x3DC, with the chain copying it. Building the vault
+on the fly (§4.6) is already proven on hardware. It needs no flash block
+whose run-time users aren't known, no second window read, and no RC4 in
+xeBuild.
+
+### 4.8 Phase 2 (optional, after JTAG2 is complete): a split-CB first chain
+
+The user's request (2026-12-22): build the first chain with a split CB
+(CB_A + CB_B, such as 5774), still zero-paired. The user's statement is
+that this boots whatever CB LDV the CPU has fused, where CB 5770 doesn't.
+That isn't checked yet (W7.1). Only the first chain changes:
+- **Unchanged:** the SMC, the stage 0, the chain, the 17559 CF/CG, the
+  second chain (CB 5771/CD 8453, paired to the console's fuses) and freeboot.
+- **Changed:** the first chain goes from CB, CD, CE to CB_A, CB_B, CD, CE.
+
+**What we have** (`bl_blobs/`, headers read by script, 2026-12-22):
+- `cba_5774.bin` 0x2000, `cbb_5774.bin` 0x9680 and `cd_5774.bin` 0x5080,
+  with pairing word 0 in each header.
+- CB_A 5774's header word at +6 is 0x1800. That's 0x0000 in CB 5770 and
+  0x0801 in `cba_9188_mfg.bin` (glitch2m's CB_A). What it means isn't
+  checked.
+
+**Room.** In the JTAG layout the first chain runs from `FLASH_CB_OFFSET`
+0x8000 to `FLASH_JTAG_CF` 0x70000 (`xebuild.h:419, 425`):
+- CB_A 5774 + CB_B 5774 + CD 5774 + CE 1888 end at 0x6E76A, before
+  alignment padding.
+- Today's CB 5770 + CD 5770 + CE 1888 end at 0x6C56A.
+
+**xeBuild-reBuild** (under `XEBUILD_FIXES`; this can't be done with input
+files):
+- The JTAG layout has one CB slot (`locJtag`, `filelist_ini.c:51`:
+  `JTAG_CB`, `JTAG_CD`, `JTAG_CE`, then `JTAG_CF`/`JTAG_CG`). A split
+  first chain needs:
+  - a `FILE_JTAG_CB_B` type;
+  - a jtag2 layout with the CB_B slot after the CB_A;
+  - `_jtag2.ini` `[falconbl]` lines for CB_A, CB_B, CD, CE, CF, CG, then
+    the second chain's CB, CD, CF and CG. The lines are positional.
+- The CB_B's encryption for a zero-paired CB_A is the open part. glitch2m
+  already builds a zero-paired CB_A with its CB_B (`cba_9188_mfg.bin`; the
+  `xb.glitch2mfg` branches in `build.c`, such as 2632 and 2762). Reuse that
+  rather than adding a new path. If the CB_B's key involves the CPU key,
+  the first chain becomes console-unique, which xeBuild can already handle.
+- `checkBl` must zero the pairing in the CB_A and the CB_B as it does in
+  the JTAG CB. The JTAG CF's pairing and LDV stay zeroed (§4.7 item 3).
+- Built-in stage 0 and chain, the fill, the placement and the guards: as
+  §4.7.
+
+**Fuse safety.** Nothing in phase 2 is built until W7.1 to W7.3 pass.
+AGENTS.md's fuse rule names CD 5770. It needs a CD 5774 line before phase
+2 starts (the user's file).
+
 ## 5. Work items
 
 **W1. Static checks** (IDA or source; answers go in STATUS.md):
@@ -538,10 +702,39 @@ files; check that xeBuild accepts a non-numeric folder name.
 | H3kvraw | after H3kv passed: `h3kv`'s chain carried by `[rawpatch]` at NAND 0xF7D000, not the addon (`out_h3kvraw.bin`, §4.3 carrier); power button, then eject | as H3kv and H4: the dashboard, and XeLL on eject. Stuck at 0x6A with no D-code: stage 0's read through the 0xF70000 window failed. Reflash `out_h3kv.bin` |
 
 **W6. Later**: Zephyr and Jasper (same falcon-family SMCs, their own CBs),
-Xenon (analyse the `SMCx` hook), and native xeBuild-reBuild support.
+Xenon (analyse the `SMCx` hook), and native xeBuild-reBuild support (§4.7).
 Also check that `xebuild update` keeps the `[rawpatch]` line, and find the
 `[rawpatch]` offset for each other NAND type: its SMC config block and
 window.
+
+**W7. Phase 2 (optional, after JTAG2 is complete): split-CB first chain**
+(§4.8). Static checks first, answers in STATUS.md. Nothing is built until
+1-3 pass:
+1. **Fused LDV.** Whether a zero-paired CB_A/CB_B 5774 skips or passes the
+   CB LDV check for any fused value (the user's statement), and what
+   CB_A's header word 0x1800 does. Compare CB 5770, which refuses a higher
+   fused LDV (inferred from the user's statement; check it too).
+2. **The fuse paths, redone for the new bootloaders.**
+   - CD 5774 with a zero-paired CF: what it compares the CF's word at
+     0x21C with, and how it sets BldrFlags 0x4000 and 0x8000. Compare CD
+     5770's behaviour (W1.6).
+   - Whether CB_A, CB_B or CD 5774 blows or writes any fuse.
+   - The 17559 gate (`XeKeysLockSystemUpdate`) must stay closed exactly
+     as it is with CB/CD 5770.
+3. **The SMC trigger survives the split chain.** CB_A, CB_B and CD 5774 mustn't
+   touch the SFCX registers before the RTC query (W1.3, redone).
+4. How CB_B is encrypted for a zero-paired CB_A, and with which key: glitch2m's
+   path, from xeBuild-reBuild and `cba_9188_mfg.bin`.
+5. xeBuild-reBuild: the `FILE_JTAG_CB_B` slot, the jtag2 layout and the
+   `_jtag2.ini` lines (§4.8), on top of §4.7.
+6. The image checks: extend `image_check_j2.py` with the CB_A/CB_B slots,
+   their zeroed pairing, and the first chain ending before 0x70000.
+7. **Hardware** (the user flashes):
+   - **H5:** the split first chain on the Falcon. Pass looks like H3kvraw's:
+     the dashboard, and XeLL on eject.
+   - **H5b**, if the user has one: a console whose fused CB LDV CB 5770
+     refuses. This is what proves the LDV claim. No network and no update
+     media, as for every first-chain test.
 
 ## 6. Risks
 
@@ -557,6 +750,7 @@ window.
 | Something erases or rewrites SMC config block 0x3DF at run time | the next boot stops at 0x6A with no D-code | reflash. No 17559 kernel or xam code builds that address (scan); not ruled out: a writer that computes it from the flash geometry, or the SMC writing its own config |
 | An addon is placed after `jtag2` and silently dropped (addon carrier only) | W4 log and offset check | `-a jtag2` last, no options.ini addons |
 | freeboot hangs catching threads | H3: chain markers all posted, no XeLL | processors start before the trigger; check the IPI path; use the POST-stub landing |
+| Phase 2: CD 5774 treats a zero-paired CF differently from CD 5770 and opens a fuse path | (must never happen) | W7.2 before anything is built. Then H5 with no network and no update media |
 
 ## 7. Test setup
 
