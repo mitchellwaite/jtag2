@@ -36,6 +36,12 @@ generators give today.
     `jtag2.bin`'s first);
   - then the rest of `jtag2.bin`, xeBuild's FFFFFFFF and the count;
   - the chain at NAND 0x92000.
+- **Raw variants** (`h3kvraw`), instead of the above:
+  - the log has the `[rawpatch]` entry and its copy, and no addon;
+  - the patch area is the stock file, FFFFFFFF and count 0;
+  - the SMC config block (0xF7C000): the config page is the known-good
+    image's, the chain is at 0xF7D000, the rest is erased, and every
+    written page has the right ECC.
 - **CF slot 0**:
   - slot byte 0x21B and word 0x21C are 0, so CD 5770 gives 0xD000;
   - its code (0x230 on) is the same as slot 1's and the extracted CF's.
@@ -43,7 +49,7 @@ generators give today.
   - slot byte 1, pairing and LDV equal the known-good image's, pairing not
     all zero.
 
-usage: python image_check_j2.py <image> <h2|h3|h3post|h3map|h3kv|h3kvpost|s0entry|s0copy|s1copy> <full|dry> <build log>
+usage: python image_check_j2.py <image> <h2|h3|h3post|h3map|h3kv|h3kvpost|h3kvraw|s0entry|s0copy|s1copy> <full|dry> <build log>
          [known-good image] [probe image]
 """
 
@@ -79,16 +85,23 @@ CB2, CB2_END = 0xD5060, 0xE3B20          # CB 5771 + CD 8453
 FILLER = set(range(0x30, 0x68)) | set(range(0x220, 0x230))
 
 
-def check_log(log, addon_len):
+def check_log(log, addon_len, raw_len=None):
+    """addon_len: jtag2.bin's size; raw_len: jtag2raw.bin's, for a raw variant (no addon)."""
     t = Path(log).read_text(encoding="latin-1")
     need = ["reading 17559j2/bin/payload.bin (0x200 bytes)", "reading data_j2/smc.bin (0x3000 bytes)",
             "unknown SMC found", "jtag hack found in SMC binary!",
             "found (4) 'cf_17559.bin'", "found (5) 'cg_17559.bin'", "found (8) 'cf_17559.bin'", "found (9) 'cg_17559.bin'",
             "adding cf_17559.bin at raw offset 0x00070000", "adding cf_17559.bin at raw offset 0x00080000",
-            "reading 17559j2/bin/jtag2.bin (0x%x bytes)" % addon_len,
-            "added 0x%x bytes to patches via 1 external patch files" % (addon_len - 4),
             "Writing CG patch slot overflow data to sysupdate.xexp1",
             "Writing target CG patch slot overflow data to sysupdate.xexp2"]
+    if raw_len is None:
+        need += ["reading 17559j2/bin/jtag2.bin (0x%x bytes)" % addon_len,
+                 "added 0x%x bytes to patches via 1 external patch files" % (addon_len - 4)]
+    else:     # parseIni and buildFlash's messages (filelist_ini.c:712, build.c:4049)
+        need += ["found (1) 'jtag2raw.bin' offset: 0x%08x" % J.RAW_NAND,
+                 "[rawpatch] (1): 'jtag2raw.bin' copied to offset 0x%x len: 0x%x (end: 0x%x) successfully!"
+                 % (J.RAW_NAND, raw_len, J.RAW_NAND + raw_len)]
+        assert "jtag2.bin" not in t and "external patch files" not in t
     missing = [n for n in need if n not in t]
     assert not missing, missing
     assert "patching payload.bin to load size" not in t       # only the built-in payload is patched
@@ -99,6 +112,27 @@ def check_log(log, addon_len):
     pair = re.findall(r"pairing set to: ([0-9a-fA-F ]+)", t)
     assert pair and all(any(int(x, 16) for x in p.split()) for p in pair), "pairing all zero"
     return ldv
+
+
+def ecd(raw_page):
+    """The page's 4 ECD bytes by the 17559 kernel's rule (`SfcxEncodeECC`, 0x800969F0): over the
+    0x200 data bytes and the spare's first 102 bits as stored (bytes 0-11 and byte 12's low 6
+    bits, the block type), into the top 26 bits of the spare's last LE word. FullChain's
+    `nand.calculate_ecc` zeroes the block type first, so it agrees only on type-0 pages. The
+    [rawpatch] pages have an FF spare: block type 0x3F."""
+    page = bytearray(raw_page[:P])
+    bt = page[0x20C] & 0x3F
+    page[0x20C], page[0x20D:P] = bt, b"\0\0\0"
+    val = 0
+    for bit in range(0x1066):
+        if bit & 31 == 0:
+            v = ~int.from_bytes(page[bit // 8:bit // 8 + 4], "little") & 0xFFFFFFFF
+        val ^= v & 1
+        v >>= 1
+        if val & 1:
+            val ^= 0x6954559
+        val >>= 1
+    return ((((~val & 0xFFFFFFFF) << 6) & 0xFFFFFFFF) | bt).to_bytes(4, "little")
 
 
 def smc_plain(enc):
@@ -136,17 +170,23 @@ def main(image, variant, smc_kind, log, known=ROOT / "nand_data" / "updflash.bin
     assert k is not None
 
     # what the generators give for this variant
-    base, probe = J.PROBES.get(variant, (variant, None))
+    raw_base = J.RAW.get(variant)
+    base, probe = J.PROBES.get(variant, (raw_base or variant, None))
     full, landing, stop, route = J.VARIANTS[base]
     chain = J.build(full, landing, stop, route)[0]
-    page = J.probe_stage0(probe, len(chain)) if probe else J.stage0(len(chain))
+    if raw_base:
+        page = J.stage0(len(chain), chain_nand=J.RAW_NAND, window_nand=J.RAW_WINDOW)
+    else:
+        page = J.probe_stage0(probe, len(chain)) if probe else J.stage0(len(chain))
     stock = STOCK.read_bytes()
     addon = J.addon(chain, stock, [])[0]
     smc = S.patch(open(ROOT / "SMC_blobs" / "SMCfzj.bin", "rb").read(), {"full": S.DATA_PA, "dry": S.SCRATCH_PA}[smc_kind])
 
-    ldv = check_log(log, len(addon))
+    ldv = check_log(log, len(addon), len(chain) if raw_base else None)
     print("log: external payload, data_j2/smc.bin as an unknown JTAG SMC, CF/CG 17559 in both slots, "
-          "LDV %d, addon 0x%x bytes, both CG overflow files, pairing not zero, no errors: OK" % (ldv, len(addon) - 4))
+          "LDV %d, %s, both CG overflow files, pairing not zero, no errors: OK"
+          % (ldv, "[rawpatch] jtag2raw.bin 0x%x bytes at 0x%x, no addon" % (len(chain), J.RAW_NAND) if raw_base
+             else "addon 0x%x bytes" % (len(addon) - 4)))
 
     bad = [p for p in range(SYSTEM_END // 0x200) if nand.calculate_ecc(raw[p * P:(p + 1) * P]) != raw[(p + 1) * P - 4:(p + 1) * P]]
     assert not bad, [hex(p * 0x200) for p in bad[:8]]
@@ -188,13 +228,36 @@ def main(image, variant, smc_kind, log, known=ROOT / "nand_data" / "updflash.bin
     area = data[PATCHES[0]:PATCHES[1]]
     n = len(stock) - 4
     assert area[:n + 4] == stock                                            # set 4 ends with jtag2.bin's FFFFFFFF
-    assert area[n:n + len(addon) - 4] == addon[:-4]
-    tail = struct.unpack_from(">II", area, n + len(addon) - 4)
-    assert tail == (0xFFFFFFFF, len(addon) - 4), tail
-    co = J.CHAIN_NAND - PATCHES[0]
-    assert area[co:co + len(chain)] == chain
-    print("patches: stock file, then jtag2.bin (%s), FFFFFFFF and count %#x; chain 0x%X bytes at NAND %X: OK"
-          % (variant, tail[1], len(chain), J.CHAIN_NAND))
+    if raw_base:
+        # no addon: the stock file, then xeBuild's FFFFFFFF (the stock's own last word) and count 0
+        assert struct.unpack_from(">II", area, n) == (0xFFFFFFFF, 0)
+        assert set(area[n + 8:]) <= {0, 0xFF}
+        print("patches: stock file, FFFFFFFF and count 0, nothing after: OK")
+        # SMC config block 0x3DF: the config page as in the known-good image, then the chain,
+        # then erased to the spare area; ECC right on every written page
+        cfg = J.RAW_NAND - 0x1000
+        assert data[cfg:J.RAW_NAND] == kdata[cfg:J.RAW_NAND]
+        assert data[J.RAW_NAND:J.RAW_NAND + len(chain)] == chain
+        assert set(data[J.RAW_NAND + len(chain):J.RAW_END]) == {0xFF}
+        assert not nand._block_is_bad(raw, cfg // 0x200, 32)
+        pages = [p for p in range(cfg // 0x200, J.RAW_END // 0x200) if raw[p * P:(p + 1) * P] != b"\xff" * P]
+        bad = [p for p in pages if ecd(raw[p * P:(p + 1) * P]) != raw[(p + 1) * P - 4:(p + 1) * P]]
+        assert not bad and len(pages) == 8 + -(-len(chain) // 0x200), (bad, len(pages))
+        types = [raw[p * P + 0x20C] & 0x3F for p in pages]
+        assert types == [0] * 8 + [0x3F] * (len(pages) - 8), types     # xeBuild's config pages, then FF spare
+        for p in pages[:8]:                                            # the two rules agree on type 0
+            assert ecd(raw[p * P:(p + 1) * P]) == nand.calculate_ecc(raw[p * P:(p + 1) * P])
+        print("SMC config block %X: config page = known-good image's, chain 0x%X bytes at NAND %X, then erased; "
+              "ECC OK (kernel rule) on all %d written pages, %d of them block type 0x3F"
+              % (cfg, len(chain), J.RAW_NAND, len(pages), len(pages) - 8))
+    else:
+        assert area[n:n + len(addon) - 4] == addon[:-4]
+        tail = struct.unpack_from(">II", area, n + len(addon) - 4)
+        assert tail == (0xFFFFFFFF, len(addon) - 4), tail
+        co = J.CHAIN_NAND - PATCHES[0]
+        assert area[co:co + len(chain)] == chain
+        print("patches: stock file, then jtag2.bin (%s), FFFFFFFF and count %#x; chain 0x%X bytes at NAND %X: OK"
+              % (variant, tail[1], len(chain), J.CHAIN_NAND))
 
     # CF slots
     jcf = cf_plain(data, 0x70000, k)

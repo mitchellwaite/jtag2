@@ -10,6 +10,11 @@
     folder and then `common/` (`loadInputFile`, `build.c:745-751, 859`).
   - `bin/` gets the variant's `payload.bin` and `jtag2.bin` from
     `jtag2/out/w3/<variant>/`.
+  - A raw variant (`h3kvraw`) has `jtag2raw.bin` instead of `jtag2.bin`. It
+    goes in the folder itself (`[rawpatch]` files load from the `-f` folder,
+    `loadInputFile`, `build.c:724`), the ini gets
+    `[rawpatch]` `jtag2raw.bin,0xF7D000` before `[security]`
+    (`filelist_ini.c:676`), and the command has no `-a jtag2`.
 - Data folder `work/xebuild/data_j2`: the dump as `nanddump.bin`,
   `cpukey.txt`, `xell-2f.bin`, and the W2 SMC as `smc.bin`.
 - `1blkey.txt` in `work/xebuild`.
@@ -20,7 +25,7 @@
   that's asserted. (The 1BL key may stay: it's in every console's CPU,
   AGENTS.md.)
 
-usage: python build_image.py <h2|h3|h3post> <full|dry> <out.bin>
+usage: python build_image.py <variant> <full|dry> <out.bin>
 """
 
 import re
@@ -35,6 +40,7 @@ OUT = ROOT / "jtag2" / "out"
 VER, DATA = "17559j2", "data_j2"
 SMC = {"full": OUT / "smc_jtag2.bin", "dry": OUT / "smc_jtag2_dry.bin"}
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import jtag2_chain as J  # noqa: E402
 from su_extract import key1bl  # noqa: E402
 
 
@@ -71,6 +77,12 @@ def edit_ini(text):
     return "".join(lines)
 
 
+def add_rawpatch(text, name, off):
+    """[rawpatch] name,off before [security] (the parser ends a section at the next '[')."""
+    assert "[rawpatch]" not in text.lower() and text.count("[security]") == 1
+    return text.replace("[security]", "[rawpatch]\n%s,0x%X\n\n[security]" % (name, off))
+
+
 def main(variant, smc, out):
     w3 = OUT / "w3" / variant
     assert (w3 / "payload.bin").is_file() and SMC[smc].is_file()
@@ -78,11 +90,17 @@ def main(variant, smc, out):
     if ver.exists():
         shutil.rmtree(ver)
     shutil.copytree(WORK / "17559", ver)
+    raw = (w3 / "jtag2raw.bin").is_file()
+    assert raw != (w3 / "jtag2.bin").is_file()
     ini = ver / "_jtag.ini"
-    ini.write_text(edit_ini(ini.read_text(encoding="latin-1")), encoding="latin-1", newline="")
+    text = edit_ini(ini.read_text(encoding="latin-1"))
+    if raw:
+        text = add_rawpatch(text, "jtag2raw.bin", J.RAW_NAND)
+        shutil.copyfile(w3 / "jtag2raw.bin", ver / "jtag2raw.bin")
+    ini.write_text(text, encoding="latin-1", newline="")
     for src in (OUT / "cf_17559.bin", OUT / "cg_17559.bin"):
         shutil.copyfile(src, ver / src.name)
-    for src in (w3 / "payload.bin", w3 / "jtag2.bin"):
+    for src in [w3 / "payload.bin"] + ([] if raw else [w3 / "jtag2.bin"]):
         shutil.copyfile(src, ver / "bin" / src.name)
 
     data = WORK / DATA
@@ -99,7 +117,7 @@ def main(variant, smc, out):
         shutil.copyfile(ROOT / "xebuild_folder" / "data" / "xell-2f.bin", data / "xell-2f.bin")
         shutil.copyfile(SMC[smc], data / "smc.bin")
         cmd = [str(WORK / "xeBuild.exe"), "-t", "jtag", "-c", "falcon", "-d", DATA, "-f", VER,
-               "-a", "jtag2", "-norandom", "-noenter", "-v", out]
+               *([] if raw else ["-a", "jtag2"]), "-norandom", "-noenter", "-v", out]
         log = WORK / ("build_%s.log" % Path(out).stem)
         with open(log, "wb") as f:
             rc = subprocess.run(cmd, cwd=WORK, stdout=f, stderr=subprocess.STDOUT).returncode

@@ -53,12 +53,17 @@ Variants, each written as `payload.bin` + `jtag2.bin` in `out/w3/<name>/`:
           IPTV call as before. Its addon holds 0x20 bytes derived from the CPU
           key: console-unique
   h3kvpost  the same, HV lands on the POST stub
+  h3kvraw   h3kv's chain, carried by xeBuild's [rawpatch] at NAND RAW_NAND (the SMC config
+            block's spare pages) instead of the addon: `payload.bin` + `jtag2raw.bin`.
+            Stage 0 differs from h3kv's only in the map address and the copy source
 
 Carrier (PLAN.md §4.3): `jtag2.bin` = FFFFFFFF (ends patch set 4 where the
 stock file did), zero padding, the chain at NAND CHAIN_NAND, then FFFFFFFF
 (stripped by xeBuild). xeBuild's append is modelled with
 `jtag2pa.append_addons`. `-a jtag2` must be the last addon. Give the names
-of any addons that go before it.
+of any addons that go before it. The raw variants need no addon:
+`jtag2raw.bin` is the chain itself, and the version folder's ini gets
+`[rawpatch]` `jtag2raw.bin,0xF7D000` (build_image.py).
 
 usage: python jtag2_chain.py [bin_dir] [out_dir] [addon_before_jtag2 ...]
 """
@@ -96,6 +101,13 @@ CHAIN_NAND = 0x92000       # fixed, so payload.bin doesn't move with the addons 
 WINDOW_NAND = 0x90000      # one 64 KB MmMapPCISpace window for the chain (PLAN.md §4.2)
 WINDOW_VA = iptv.MM_PCI_SPACE_MAPPING_BASE   # 0x7FED0000
 WINDOW_SIZE = 0x10000
+# [rawpatch] carrier (STATUS.md, "Chain in the SMC config block?"): block 0x3DF is the SMC config
+# (SMCCFG_OFFSET_16M 0xF7C000, xeBuild-reBuild/src/xebuild.h:142); xeBuild fills only its first
+# 0x1000 bytes (smcPage, image_write.c:52, 984). Block 0x3E0 starts the bad-block spare area.
+RAW_NAND = 0xF7D000
+RAW_WINDOW = 0xF70000      # the 64 KB window holding RAW_NAND
+RAW_END = 0xF80000
+RAW = {"h3kvraw": "h3kv"}  # raw variant: its base variant's chain
 
 # Stack (FullChain dma.py; W1.9 measured the stage page VA 0x3A074E00, STATUS.md hardware log)
 STAGE_PAGE_VA = 0x3A074E00
@@ -545,9 +557,11 @@ def check_vault(chain, DATA):
     assert 8 * rsa.IPTV_CQW == len(rsa.CONTROLLED_INPUT)       # HvpIptvSetSessionKey's 0xC8006005 test
 
 
-def stage0(chain_len, copy="dw"):
-    src = WINDOW_VA + (CHAIN_NAND - WINDOW_NAND)
-    with patched(dma, SMC_CHAIN_FLASH=WINDOW_NAND, SMC_CHAIN_BASE=DEST, SMC_CHAIN_START=START), \
+def stage0(chain_len, copy="dw", chain_nand=CHAIN_NAND, window_nand=WINDOW_NAND):
+    assert window_nand % WINDOW_SIZE == 0 and window_nand <= chain_nand
+    src = WINDOW_VA + (chain_nand - window_nand)
+    assert src + chain_len <= WINDOW_VA + WINDOW_SIZE
+    with patched(dma, SMC_CHAIN_FLASH=window_nand, SMC_CHAIN_BASE=DEST, SMC_CHAIN_START=START), \
             patched(iptv, MM_PCI_SPACE_MAPPING_BASE=src):
         page = dma.build_stack_payload(chain_len)
     # Against FullChain's own stage 0, only the map address, memcpy source, length and
@@ -555,7 +569,7 @@ def stage0(chain_len, copy="dw"):
     stock_len = len(dma.build_chain())
     stock = dma.build_stack_payload(stock_len)
     assert len(page) == len(stock) == 0x200
-    swaps = {(iptv.FLASH_CPU_BASE + dma.SMC_CHAIN_FLASH, iptv.FLASH_CPU_BASE + WINDOW_NAND),
+    swaps = {(iptv.FLASH_CPU_BASE + dma.SMC_CHAIN_FLASH, iptv.FLASH_CPU_BASE + window_nand),
              (iptv.MM_PCI_SPACE_MAPPING_BASE, src), (stock_len, chain_len), (dma.SMC_CHAIN_BASE, DEST)}
     diff = [(a, b) for a, b in zip(words(stock), words(page)) if a != b]
     assert sorted(diff) == sorted(swaps), diff
@@ -671,8 +685,10 @@ def main(bin_dir, out_dir, before_names):
     before = [open(os.path.join(bin_dir, n + ".bin"), "rb").read() for n in before_names]
     assert START == 0x3A06D000 + 0x29F8 and DEST + LANDING == START      # PLAN.md §4.3
     assert LIVE_PAGE <= STAGE_PAGE_VA < LIVE_PAGE + 0x1000
+    chains = {}
     for name, (full, landing, stop, route) in VARIANTS.items():
         chain, rows, DATA, rop_end = build(full, landing, stop, route)
+        chains[name] = chain
         assert build(full, landing, stop, route)[0] == chain            # deterministic
         if route == "exkv":
             check_vault(chain, DATA)
@@ -708,6 +724,26 @@ def main(bin_dir, out_dir, before_names):
                  4 * len(rows), CHAIN_NAND, CHAIN_NAND + len(chain), DEST, DEST + len(chain), total, PATCHES_MAX))
         print("        payload.bin sha256 %s" % hashlib.sha256(page).hexdigest())
         print("        jtag2.bin   sha256 %s (%d bytes)" % (hashlib.sha256(jt).hexdigest(), len(jt)))
+    for name, base in RAW.items():
+        chain = chains[base]
+        assert len(chain) % 4 == 0 and RAW_NAND + len(chain) <= RAW_END
+        page = stage0(len(chain), chain_nand=RAW_NAND, window_nand=RAW_WINDOW)
+        src_w = WINDOW_VA + (RAW_NAND - RAW_WINDOW)
+        assert walk(page) == [("map", iptv.FLASH_CPU_BASE + RAW_WINDOW), ("dwcopy", src_w, DEST, len(chain) // 4),
+                              ("pivot", START - 0x70)]
+        # the base's stage 0 with two words changed: the map address and the copy source
+        diff = [(a, b) for a, b in zip(words(stage0(len(chain))), words(page)) if a != b]
+        assert sorted(diff) == sorted([(iptv.FLASH_CPU_BASE + WINDOW_NAND, iptv.FLASH_CPU_BASE + RAW_WINDOW),
+                                       (WINDOW_VA + (CHAIN_NAND - WINDOW_NAND), src_w)]), diff
+        d = os.path.join(out_dir, "w3", name)
+        os.makedirs(d, exist_ok=True)
+        for fn, blob in (("payload.bin", page), ("jtag2raw.bin", chain)):
+            with open(os.path.join(d, fn), "wb") as f:
+                f.write(blob)
+        print("%-7s chain of %s, 0x%X bytes at NAND %X..%X ([rawpatch]); stage 0 maps %X"
+              % (name, base, len(chain), RAW_NAND, RAW_NAND + len(chain), iptv.FLASH_CPU_BASE + RAW_WINDOW))
+        print("        payload.bin  sha256 %s" % hashlib.sha256(page).hexdigest())
+        print("        jtag2raw.bin sha256 %s (%d bytes)" % (hashlib.sha256(chain).hexdigest(), len(chain)))
     for name, (base, kind) in PROBES.items():
         chain = build(*VARIANTS[base])[0]
         page = probe_stage0(kind, len(chain))

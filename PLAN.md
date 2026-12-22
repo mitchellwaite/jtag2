@@ -272,8 +272,13 @@ flash with 32-bit loads only; `memcpy` uses 8-byte `ld` and `dcbt`.
   - Fitting 0xC00 would need new, more compact 17559 call gadgets in place of
     FullChain's proven ones. Not worth it for the first test.
 - **Fallback carriers**, if the budget breaks:
-  - (a) A post-build step using FullChain's `nand.patch_pages` (ECC aware)
-    to write the chain into erased pages at a fixed offset.
+  - (a) xeBuild's `[rawpatch]`. The version ini gets `jtag2raw.bin,0xF7D000`,
+    which puts the chain in the SMC config block (0x3DF), past xeBuild's
+    0x1000-byte config page. xeBuild computes the pages' ECC. Stage 0 then
+    maps the 0xF70000 window. That's two words of stage 0, and no addon.
+    Variant `h3kvraw` (W5 H3kvraw). It needs no source change and no
+    post-build step. Changed 2026-12-22: this replaces the post-build
+    `nand.patch_pages` step (STATUS.md, "Chain in the SMC config block?").
   - (b) A fixed file slot in xeBuild-reBuild under `XEBUILD_FIXES`. That's
     the right home for a release, but it is a source change.
 
@@ -484,6 +489,7 @@ files; check that xeBuild accepts a non-numeric folder name.
 | H3m | after H3 ended on DF: chain `h3map`, `h2` up to `HvxCreateImageMapping`, then POST its status's low byte and `DbgBreakPoint` (`out_h3map.bin`) | 0x6A, then 56 (0xC0000156: the HV's MFG mode refuses ATTU; STATUS.md, H3 diagnosis) or another status byte. 00 would mean the mapping works |
 | H3kv | after H3m: chain `h3kv`, the ex-KV route (§4.6), landing on freeboot (`out_h3kv.bin`); power on with eject | 0x6A, D2, 00 (the vault load's status, held 1.5 s), D3, then 10 11 from the HV stub and XeLL. 0A: the HV refused the vault; 02: a flag gate; 00 then DF: the IPTV call still returned. If it stops after D3, `h3kvpost` (`out_h3kvpost.bin`): DE means the HV ran our code |
 | H4 | the same image, power button | freeboot reboots into patched 17559 and DashLaunch |
+| H3kvraw | after H3kv passed: `h3kv`'s chain carried by `[rawpatch]` at NAND 0xF7D000, not the addon (`out_h3kvraw.bin`, §4.3 fallback (a)); power button, then eject | as H3kv and H4: the dashboard, and XeLL on eject. Stuck at 0x6A with no D-code: stage 0's read through the 0xF70000 window failed. Reflash `out_h3kv.bin` |
 
 **W6. Later**: Zephyr and Jasper (same falcon-family SMCs, their own CBs),
 Xenon (analyse the `SMCx` hook), and native xeBuild-reBuild support.

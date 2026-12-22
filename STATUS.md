@@ -42,6 +42,15 @@ Last updated: 2026-12-22
   are `smc.bin`, `payload.bin`, `jtag2.bin` (`-a jtag2`) and `_jtag.ini`.
   `jtag2.bin` holds 0x20 bytes derived from the CPU key, so each console
   needs its own.
+- **The chain also works from the SMC config block** (2026-12-22, the
+  user's report): `out_h3kvraw.bin` boots to the dashboard and to XeLL on
+  the first try. It's `h3kv` with the chain moved out of the patch area by
+  xeBuild's `[rawpatch]` ("Chain in the SMC config block?" below). So
+  memory-mapped flash reads at 0xF7D000 work on the Falcon, and the FF
+  spare on those pages doesn't stop them.
+  - The inputs are `smc.bin`, `payload.bin`, `jtag2raw.bin` and `_jtag.ini`
+    with a `[rawpatch]` line. There's no addon and no addon-order rule.
+  - Which carrier becomes the default is open (Next).
 - FullChain's `mfg-mode` branch, reviewed 2026-12-22, uses the same sealed
   vault, but as a flash file that Phase1 loads. On 17559 in MFG mode there
   is no way to fill the IPTV slot without a vault sealed with the CPU key
@@ -53,8 +62,9 @@ Last updated: 2026-12-22
   code in `bl_blobs/` with capstone and the JTAG CF's pairing bytes.
   `jtag2/tools/su_extract.py` reads the 17559 update container in
   `su17559/` the way xeBuild does.
-- The folder is a git repository now (`master`, nothing committed yet). The
-  input folders and console data are in `.gitignore`.
+- The folder is a git repository (`master`; first commit 039d0e9, not
+  pushed). The input folders, console data and built images are in
+  `.gitignore`.
 
 ## Test setup (from the user, 2026-12-21)
 
@@ -145,6 +155,11 @@ Last updated: 2026-12-22
   The user: "Looks like pre-loading extended.bin with the key works as a
   method." Open question 1 is closed. No PLAN.md change: §4.6 already
   describes this route.
+- 2026-12-22 (plan change, the user's pointer): fallback carrier (a) in
+  PLAN.md §4.3 is now xeBuild's `[rawpatch]`, which writes the chain into
+  the SMC config block. It replaces the post-build `nand.patch_pages` step:
+  `[rawpatch]` needs only xeBuild inputs, and xeBuild computes the ECC. At
+  the user's request it is built as `h3kvraw`, and W5 gets row H3kvraw.
 - 2026-12-22 (plan change, after the user asked "There's no other way to
   set the IPTV keys that you can investigate?"): the chain sets IPTV slot
   0x103 by loading an extended key vault built with the CPU key, not by
@@ -288,6 +303,10 @@ never gets this far: freeboot takes over at the RTC query.
    from the xeBuild data folder the build uses, not `nand_data/`, and
    write the steps down for a user (not started).
 4. W6: Zephyr, Jasper, Xenon, and native xeBuild-reBuild support (PLAN.md).
+5. Your call: make `[rawpatch]` (`h3kvraw`) the default carrier instead of
+   the `jtag2` addon. Both work on hardware. If so, PLAN.md §4.3 changes,
+   and the reliability run (2) and W6's `xebuild update` check use
+   `out_h3kvraw.bin`.
 
 ## Milestones
 
@@ -318,6 +337,9 @@ never gets this far: freeboot takes over at the RTC query.
     XeLL on eject (2026-12-22)
 - [x] H4 full boot into patched 17559: the dashboard on the power button,
   `out_h3kv.bin` (2026-12-22, the user's report; DashLaunch not reported)
+- [x] H3kvraw (`out_h3kvraw.bin`): the chain by `[rawpatch]` in the SMC
+  config block, with no addon. The dashboard and XeLL on the first try
+  (2026-12-22, the user's report)
 - [ ] Reliability over repeated cold boots
 
 **17559 update container (2026-12-22).** `su17559/su20076000_00000000`
@@ -348,6 +370,137 @@ zero-paired boot launches the dash or the MFG launcher is decided in xam
 `xebuild_folder/17559/_jtag.ini` differs from `XeBuild/_build/17559/_jtag.ini`
 only in `[zephyrbl]` (CB/CD 4580 instead of 4558). The Falcon lines are the
 same.
+
+## Chain in the SMC config block? (2026-12-22, static)
+
+The user asked about moving the chain out of the patch area into the SMC
+config block, whose spare pages are unused. Nothing was changed.
+
+- **The room**: block 0x3DF (NAND 0xF7C000). xeBuild writes the 0x400-byte
+  config padded with FF to 0x1000 (pages 0–7, `addSmcConfig`,
+  `xeBuild-reBuild/src/image_write.c:984`). In `out_h3kv.bin`, pages 8–31
+  (0xF7D000–0xF7FFFF, 0x3000 bytes) are fully erased. The h3kv chain is
+  0x27F4, so it fits with about 0x800 to spare. The patch area has the same
+  headroom today (0x37FC of 0x4000 used). Using pages 2–7 as well, which
+  hold FF data with xeBuild-written spare, would give 0x3C00.
+- **Not through `smc_config.bin`**: `extractSmcConfig` cuts the input to
+  0x400 bytes (`SMCCFG_SIZE`, `build.c:1207`), and `addSmcConfig` copies
+  only those 0x400 bytes.
+- **Through `[rawpatch]` instead** (the user's pointer). It needs no source
+  change and no post-build step.
+  - Each entry is `name,offset`. It goes in the version folder's ini
+    (`filelist_ini.c:676`) or on the command line as
+    `-8 name,offset[;…]` (`mode_build.c:313`). There are up to 16 entries,
+    and the offset takes `0x` hex (`myatou32`).
+  - The file is read from the version folder (`xb.dataDir`, the `-f`
+    folder; `loadInputFile`, `build.c:724`). A path with a `:` is used as
+    it is.
+  - `buildFlash` copies the file into the user image after the SMC config
+    and the FS table (`build.c:4033`). The only check is
+    `off + size <= userSize`.
+  - `finalizeImage` then computes the ECD for every page that isn't fully
+    erased (`image_write.c:1255`, `pageErased`), so the new pages get
+    valid ECC.
+  - Their other spare bytes stay FF: no block number or type. That memory-mapped reads
+    don't care is inferred.
+  - `buildImage` → `buildFlash` is also the update-mode path
+    (`mode_update.c:670`). So a `[rawpatch]` in the version folder's ini
+    should survive `xebuild update` (inferred; W6).
+  - `-a jtag2` survives only if update mode rebuilds the addon list with it.
+  - The H3kv log has "[rawpatch] label not found in ini" and no bad blocks.
+- **The neighbours** (`image_write.c` offset helpers):
+  - 0x3DD is the manufacturing data (0xF74000);
+  - 0x3DE is the statistics settings (0xF78000), which the kernel rewrites
+    at run time;
+  - 0x3E0+ is the bad-block spare area. Small-block NANDs erase one 16 KB
+    block at a time, so rewriting 0x3DE doesn't touch 0x3DF.
+- **Who reads or writes 0x3DF**:
+  - The SMC reads its config from there itself. Its address table is at
+    `SMCfzj` 0x24DF, with 3-byte entries such as `00F7C0`, matching xeBuild's
+    `SMCCFG_OFFSET_*` (that it's one entry per NAND type is inferred).
+  - No 17559 kernel or xam code builds an address from 0xF6–0xF8 with
+    `lis`/`addis`/`oris`, and none uses block number 0x3DC–0x3DF (scratch
+    scan).
+  - Not ruled out: a writer that computes the address from the flash
+    geometry (for example through the flash pass-through IOCTL), and the
+    SMC itself writing its config.
+- **Against FullChain's 0xF80000**: that's the first spare block (0x3E0).
+  `SfcxAllocateSpareBlockReplacement` can hand spare blocks out at run time
+  (inferred from the name, not disassembled). 0x3DF is reserved, not a
+  spare, so it is the safer of the two.
+- **What would change**:
+  - `CHAIN_NAND` 0x92000 → 0xF7D000;
+  - `WINDOW_NAND` 0x90000 → 0xF70000, so stage 0 maps 0xC8F70000;
+  - `jtag2.bin` and `-a jtag2` go away, and the patch area is back to stock.
+    The "jtag2 is the last addon" rule goes with them;
+  - the chain becomes a `[rawpatch]` file at 0xF7D000 in the version
+    folder. It holds the CPU-key-derived vault bytes, so that folder is
+    console-specific and stays untracked;
+  - the image check looks for the chain at 0xF7D000;
+  - the HV stub stays as it is: it reads freeboot in real mode at
+    `0x80000200_C8090000`.
+
+  Stage 0 has never read flash that high through the memory map on
+  hardware (FullChain's 0xC8F90000 is emulator-only). An `h3kv` build with
+  the moved chain tests that by itself: D0 is posted only after the copy
+  and the pivot, and `out_h3kv.bin` is the known-good fallback.
+- **Assessment**: with `[rawpatch]`, the move needs only xeBuild inputs, as
+  now. It frees the patch area and drops the addon-order rule. It doesn't
+  gain room: about 0x800 is left either way, or 0xC00 more if the chain
+  starts at 0xF7C400.
+
+**Built: `out_h3kvraw.bin`** (2026-12-22, at the user's request). It
+passed on hardware: the dashboard and XeLL on the first try (the user's
+report, hardware log).
+SHA-256 `6f3affadf8ab4aeed70b8112cf667b8e148a7f1e473a5c20d6269a40b9ec281a`.
+
+- **Generator** (`jtag2_chain.py`, variant `h3kvraw`): `h3kv`'s chain,
+  written as `jtag2raw.bin` (0x27F4 bytes, sha256 `85de5a5f…`), with a new
+  stage 0 (`payload.bin` sha256 `22703527…`).
+  - Stage 0 differs from `h3kv`'s in exactly two words, asserted: the map
+    address (0xC8090000 → 0xC8F70000) and the copy source
+    (0x7FED2000 → 0x7FEDD000). `walk` replays it: the map, a 32-bit copy of
+    0x9FD words to 0x3A06F9E0, then the pivot.
+  - Every earlier variant's hashes are unchanged.
+- **Build** (`build_image.py h3kvraw full out_h3kvraw.bin`): the version
+  folder's `_jtag.ini` gets `[rawpatch]` `jtag2raw.bin,0xF7D000` before
+  `[security]`, the file goes in `17559j2/`, and there's no `-a jtag2`.
+  - The log: "found (1) 'jtag2raw.bin' offset: 0x00f7d000", the copy to
+    0xf7d000 with length 0x27f4, and no addon.
+  - Otherwise as H3kv: the external payload, an unknown SMC with the JTAG
+    hack found, CF/CG 17559 in both slots, LDV 1, both CG overflow files,
+    and no errors.
+  - The CPU key isn't in the logs.
+- **Check** (`image_check_j2.py … h3kvraw full …`): passes.
+  - The patch area is the stock file, FFFFFFFF and count 0.
+  - Block 0x3DF: the config page equals the known-good image's, and the
+    chain is at 0xF7D000, then erased to 0xF80000.
+  - All 28 written pages have the right ECC, and the block isn't bad.
+- **ECC rule** (17559 `SfcxEncodeECC`, 0x800969F0, scratch disassembly):
+  - The ECD covers the data and the spare's first 102 bits as stored,
+    including byte 12's low 6 bits (the block type), and keeps those bits.
+    xeBuild's `calcEcd` does the same.
+  - FullChain's `nand.calculate_ecc` zeroes the block type first, so it
+    is right only for type 0. The 20 chain pages have an FF spare (block
+    type 0x3F, block number FFFF), so the check now uses the kernel's rule
+    (`image_check_j2.ecd`).
+  - Every written page of `out_h3kv.bin` (47 of them typed) and of this
+    image matches it.
+  - Stage 0 reads the chain through the memory map, and H3kvraw's boot
+    shows those reads succeed with the FF spare. Not checked: whether
+    anything else, for example the kernel's flash driver, looks at those
+    spare fields later.
+- **Against `out_h3kv.bin`** (the last flashed image), the only page
+  differences are:
+  - stage 0 (0x200);
+  - the patch area (0x92000–0x95000, where the addon was);
+  - the chain (0xF7D000–0xF7F800);
+  - `crl.bin`, `dae.bin`, `secdata.bin` and FS-table pages. Those carry the
+    build time (`crlEncrypt`, `daeEncryptOne` and `secdataPrepare` take a
+    date), and `out_h3` and `out_h3post` differ in the same pages.
+- **Risk before flashing**: the first memory-mapped flash read this high on
+  hardware. A failure would have shown as 0x6A with no D-code. The boot
+  passed, so it didn't happen.
 
 ## FullChain `mfg-mode` branch review (2026-12-22, static)
 
@@ -981,6 +1134,7 @@ pairing and the console's network data).
 | 2026-12-22 | `b1a54bcda28320681b790810060ee946c4814714ba8bd14da56e23b8a3074a0b` (`work/xebuild/out_h3.bin`, H3, eject) | from the H2 retry: chain `h3` (the full chain and the freeboot stub), stage 0's copy length | **Failed: ends on DF.** `HvxIptvSetSessionKey` returned; the overflow didn't take. Raw POST sequence below. |
 | 2026-12-22 | `3fc56415d67f35246e50025f8161853d4332ed23fa540796e4ca9313a258baf4` (`work/xebuild/out_h3map.bin`, H3m) | from the H2 retry: chain `h3map` (stops after the image mapping and posts its status byte), stage 0's copy length | **Ends on 56: `HvxCreateImageMapping` returned 0xC0000156**, the MFG-mode refusal (STATUS.md, H3 diagnosis). "looks like we ended up at 0x56 and will need to use a paired chain". Raw POST sequence below. |
 | 2026-12-22 | `17b35fb1f9986717a9f6c8db26c152da9694bbbf218cad29eb1e24e9974ac8c9` (`work/xebuild/out_h3kv.bin`, H3kv) | from H3: chain `h3kv`, which sets the IPTV key by loading an extended key vault instead of the ATTU mapping (ex-KV route), stage 0's copy length | **Passed (H3 and H4).** Power button: boots to the dashboard. Eject: XeLL. "I flashed H3kv, pressed the power button, and it booted to dash. forgot to test with XeLL first, but that works too." No POST sequence was sent. The user didn't say whether DashLaunch loaded, or whether network and update media were connected. |
+| 2026-12-22 | `6f3affadf8ab4aeed70b8112cf667b8e148a7f1e473a5c20d6269a40b9ec281a` (`work/xebuild/out_h3kvraw.bin`, H3kvraw) | from H3kv: the same chain, moved from the `jtag2` addon to xeBuild's `[rawpatch]` at NAND 0xF7D000 (SMC config block). Stage 0 maps 0xC8F70000 and copies from 0x7FEDD000 (two words). The patch area is back to stock | **Passed.** "it worked first try on both XeLL and dashboard". No POST sequence was sent. DashLaunch, network and update media weren't mentioned. |
 
 **W1.9 result (2026-12-22, decoded from the user's POST log).** Page VA
 **0x3A074E00**, PA **0x00873E00**, called from **0x80061128**
