@@ -1,0 +1,27 @@
+# Inputs. XeBuild, xeBuild-reBuild and Xbox360FullChain are git repos of their
+# own; SMC_blobs, bl_blobs, su17559 and ida17559 are third-party binaries. None are tracked here.
+/XeBuild/
+/xeBuild-reBuild/
+/Xbox360FullChain/
+/SMC_blobs/
+/bl_blobs/
+/su17559/
+/ida17559/
+
+# The user's xeBuild folder: holds console-unique data (AGENTS.md, Secrets).
+/xebuild_folder/
+# The user's NAND image and CPU key (AGENTS.md, Secrets).
+/nand_data/
+
+# Generated output (patched SMCs, payloads, images) and the xeBuild work copy.
+/jtag2/out/
+/work/
+
+# Console-unique data (AGENTS.md, Secrets), wherever it ends up.
+cpukey.txt
+nanddump*.bin
+kv*.bin
+fuses*.bin
+smc_config.bin
+
+__pycache__/
