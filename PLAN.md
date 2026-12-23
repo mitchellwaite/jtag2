@@ -76,8 +76,16 @@ instruction order at 0x2E9E–0x2EA0. Every offset below applies to both.
   writes the SFCX command register.
 - xeBuild detects the hack by the bytes `78 BA B6` at 0x2D7C
   (`xeBuild-reBuild/src/smc.c`, `pat1`).
-- `SMCx.bin` (Xenon) has the same table at 0x2EF3, but its trigger hook
-  (around 0x2DD3) is different code that hasn't been analysed yet.
+- `SMCx.bin` (Xenon) has the same table at 0x2EF3 (written by
+  `code_2F3B`), and a different hook (SMCx.bin.asm, IDA 8051):
+  - The dispatch at 0x0851 jumps to 0x2DC0.
+  - On command 0x04 it fires `mov 0xF5,#7` at 0x2DD3. It does that only
+    if iRAM 0xB4-0xBB holds the signature 00..07 from code 0x2EEB and
+    IRCON.2 is set; the arming code at 0x2DE3 sets both.
+  - Then it clears IRCON.2, zeroes the signature (`code_2E35`) and
+    continues the stock reply at 0x08AC.
+  - There's no `78 BA B6`, so xeBuild finds it by `pat2`, the table's
+    first address.
 
 ### Payload, freeboot and the second chain
 
@@ -179,7 +187,7 @@ saved r31/LR, and the caller frames are above them. The RTC reply lands at
   - `SMCaud`/`SMCfzj`: the value bytes at 0x2EF5 change from `00130360` to
     `00873E00`, and those at 0x2EFD from `00002080` to `04018000`.
   - `SMCx`: the table is at 0x2EF3, so the bytes are at 0x2F2F and 0x2F37.
-    Check the Xenon hook before using it.
+    `smc_jtag2.py` patches it (Xenon profile, 2026-12-23).
 - **Reply race**: the stock hook starts the DMA and then answers right away.
   The DMA has to land before `HalSendSMCMessage` returns, because its LR comes
   from the DMA'd page. Patch 0x2D81 (`75 F5 07`) to `ljmp 0x2F10`, and put a
@@ -189,6 +197,9 @@ saved r31/LR, and the caller frames are above them. The RTC reply lands at
     must hold 0xBA (`mov R0,#0xBA` at 0x2D7C, needed by `mov @R0,#0`) and 4
     (`cjne A,#4` at 0x2D73), so the stub sets them back to those values. It
     uses no stack and leaves the carry flag alone.
+  - Xenon (`SMCx`): `ljmp 0x2F60` at 0x2DD3. The stub is the same, then
+    `mov R0,#0xBC`, `mov A,#0` (their values at 0x2DD6) and `ljmp 0x2DD6`.
+    `code_2E35` resets both anyway, before the reply.
   - The SMC clock is unknown, so calibrate. Erring long is safe on the kernel
     side (no timeout). The default is about 132k machine cycles: about
     2.7 ms on a single-cycle core at 48 MHz, about 132 ms on a 12-clock
@@ -399,7 +410,12 @@ HV memory. Nothing writes it to flash, and freeboot's reboot discards it.
 The chain (`jtag2raw.bin`, or `jtag2.bin` for the addon) is now
 console-unique, because of those 0x20 derived bytes.
 
-### 4.7 Native `-t jtag2` in xeBuild-reBuild (planned, not started)
+### 4.7 Native `-t jtag2` in xeBuild-reBuild (implemented 2026-12-23)
+
+**Implemented** in the user's xeBuild repository, `xebuildBugFix`, on
+branch `jtag2` (worktree `xebuildBugFix-jtag2`, uncommitted), under
+`XEBUILD_FIXES`. `jtag2/xeBuild-reBuild` stays the read-only reference.
+The checks and hashes are in STATUS.md ("Native -t jtag2").
 
 The user asked for a `jtag2` image type (2026-12-22). It runs xeBuild's
 JTAG code path with the stock patch sets, and builds what
@@ -519,10 +535,42 @@ xeBuild.
 
 ### 4.8 Phase 2 (optional, after JTAG2 is complete): a split-CB first chain
 
-The user's request (2026-12-22): build the first chain with a split CB
-(CB_A + CB_B, such as 5774), still zero-paired. The user's statement is
+**Two first-chain paths** (the user's decision, 2026-12-23, after H5b and
+H5c):
+- **Single CB, zero-paired, LDV 0:** CB/CD 5770 (§4.7). The default; 17559
+  boots in MFG mode. Booted on hardware (H3kvraw). It covers any
+  single-CB phat, each with its own JTAG CB/CD (W6).
+- **Split CB, paired to the console:** CB_A/CB_B/CD 5774 (below). 17559
+  boots in retail mode. It needs two fused values, from a fuse dump or
+  the user:
+  - the exact fused CF LDV (Fuse safety, below);
+  - a fused CB LDV equal to the CB_B's sequence (0x3B1; 12 for 5774). The
+    user: a paired 5774 chain needs fused CB LDV 12. This Falcon has 4, so
+    H5c died before the HV. The allow mask is enough only zero-paired.
+  `image_check_j2.py native-split` checks both.
+  **Blocked (2026-12-23):** CB_B 5774 also resets the SFCX DMA registers
+  before the CD (0x94D4), as every CB_B in `bl_blobs/` does (W6). The
+  GPU's JTAG port is closed by then (the user), so the SMC can't arm again.
+  So no split chain can trigger the DMA, even paired correctly or with an
+  MFG CB_A/CB_B pair. This path stays as a record only.
+- A zero-paired split chain only works with a signed MFG CB_A and the
+  CB_B it pins at 0x39C. None is known; `cba_9188_mfg.bin` hasn't been
+  checked. Until one is found, there is no zero-paired split path.
+- Both split paths are blocked anyway: every CB_B resets the SFCX DMA
+  registers (below, and W6).
+
+**The xeBuild side (W7.5) and the image check (W7.6) are implemented**
+(2026-12-23, the user's request), with §4.7. A 10-line `[<console>bl]`
+selects the split layout. W7.1, W7.3 and W7.4 pass (static, STATUS.md "W7
+static checks"). W7.2 found that CD 5774 has no zero-pairing path for the
+CF, which is why H5 didn't boot, so the JTAG CF changes for a split chain
+(below, 2026-12-23).
+
+The user's first request (2026-12-22, superseded by the two paths above):
+build the first chain with a split CB (CB_A + CB_B, such as 5774), still
+zero-paired. The user's statement is
 that this boots whatever CB LDV the CPU has fused, where CB 5770 doesn't.
-That isn't checked yet (W7.1). Only the first chain changes:
+W7.1 checked it statically for this Falcon. Only the first chain changes:
 - **Unchanged:** the SMC, the stage 0, the chain, the 17559 CF/CG, the
   second chain (CB 5771/CD 8453, paired to the console's fuses) and freeboot.
 - **Changed:** the first chain goes from CB, CD, CE to CB_A, CB_B, CD, CE.
@@ -555,13 +603,34 @@ files):
   rather than adding a new path. If the CB_B's key involves the CPU key,
   the first chain becomes console-unique, which xeBuild can already handle.
 - `checkBl` must zero the pairing in the CB_A and the CB_B as it does in
-  the JTAG CB. The JTAG CF's pairing and LDV stay zeroed (§4.7 item 3).
+  the JTAG CB.
+- **The split first chain is paired to the console** (changed 2026-12-23,
+  after H5b), as a retail split-CB image is. The CB_B gets the pairing
+  data and SMC HMAC (`cbbEncrypt`, not zero), and the JTAG CF gets the
+  CB_B's pairing. Zero-paired, the 17559 HV's `TheBigAnnoyingHvKeyFunction`
+  re-checks a split CB_B with the zero key in MFG mode, while a retail CB_A
+  uses the CPU key. That's H5b's panic. So 17559 boots in retail mode
+  here, not MFG.
+- **The JTAG CF is paired for CD 5774** (changed 2026-12-23, after H5).
+  CD 5774 always checks the CF's CPU-key HMAC, and always expects its word
+  at 0x21C to be the CB_B's pairing (0) | the fused CF LDV. So in a split
+  chain, `cfEncrypt` (keep 2) keeps slot byte 0, and writes the CB_B's
+  pairing, the fused CF LDV (xeBuild's, as for the second chain's CF) and
+  the HMAC.
+  CD 5774 then gives 0xD000, the flags CD 5770 gives today. The HV's
+  `sub_A120` rewrites the LDV byte of header word 0x14 from the fuses at
+  boot, so the HV sees the same word either way. The single-CB chain is
+  unchanged.
 - Built-in stage 0 and chain, the fill, the placement and the guards: as
   §4.7.
 
 **Fuse safety.** Nothing in phase 2 is built until W7.1 to W7.3 pass.
 AGENTS.md's fuse rule names CD 5770. It needs a CD 5774 line before phase
 2 starts (the user's file).
+- The JTAG CF's LDV byte must be exactly the fused CF LDV. One more opens
+  the boot fuse path (0x4000 without 0x8000), as with CD 5770. So
+  `image_check_j2.py native-split` compares it with the console's fuse
+  lines 7-11 and won't clear an image for flashing without them.
 
 ## 5. Work items
 
@@ -701,11 +770,65 @@ files; check that xeBuild accepts a non-numeric folder name.
 | H4 | the same image, power button | freeboot reboots into patched 17559 and DashLaunch |
 | H3kvraw | after H3kv passed: `h3kv`'s chain carried by `[rawpatch]` at NAND 0xF7D000, not the addon (`out_h3kvraw.bin`, §4.3 carrier); power button, then eject | as H3kv and H4: the dashboard, and XeLL on eject. Stuck at 0x6A with no D-code: stage 0's read through the 0xF70000 window failed. Reflash `out_h3kv.bin` |
 
-**W6. Later**: Zephyr and Jasper (same falcon-family SMCs, their own CBs),
-Xenon (analyse the `SMCx` hook), and native xeBuild-reBuild support (§4.7).
-Also check that `xebuild update` keeps the `[rawpatch]` line, and find the
-`[rawpatch]` offset for each other NAND type: its SMC config block and
-window.
+**W6. Other single-CB phats.** The user's goal (2026-12-23) was each
+board's newest single CB as the zero-paired first chain, "so we can boot
+it on *all* single CB phats". That's blocked:
+- Those CBs reset the SFCX DMA registers before the CD (static checks,
+  below).
+- "the GPU closes off its JTAG port as part of hwinit, so i don't think
+  the re-arm is going to work" (the user). The SMC can only arm the DMA
+  at power-on, before the CB.
+- So the first chain needs a CB without that reset. In `bl_blobs/`, those
+  are exactly the CBs with sequence 5 or lower. Every CB with 6 or higher
+  has the reset (1922, 1923, 1940, 4571, 4572, 4578, 4579, 5771, 6750,
+  6751, 7373, 7375), and so does every CB_B.
+- The first chains stay `_jtag.ini`'s classic CBs. JTAG2 covers the
+  consoles classic JTAG covers, now on 17559 (inferred from the masks).
+
+| Board | First-chain CB/CD (`_jtag.ini` lines 1-2) | Sequence; allow mask: the fused CB LDVs it boots | Newest single CB (has the reset) | SMC | State |
+|---|---|---|---|---|---|
+| Falcon | 5770 | 5; 4, 5 (and 0) | 5771 | `SMCfzj`/`SMCaud` | booted (H3kvraw) |
+| Zephyr | 4580 | 5; 3-5 (and 0) | 4578 | `SMCfzj`/`SMCaud` | not built |
+| Jasper | 6723 | 5; 5 (and 0) | 6750 | `SMCfzj`/`SMCaud` | not built |
+| Xenon | 1921 | 5; 1, 2, 4, 5 (and 0) | 1923 | `SMCx` | not built |
+
+**Static checks of the newest single CBs** (2026-12-23; capstone on
+`bl_blobs/`, STATUS.md "Newest single CBs"):
+- **Zero pairing:** each CB has CB 5770's site: all four pairing qwords
+  zero set flag 0x1 and skip the per-box check (5771 0x69C0, 6750 0x70C8,
+  1923 0x7380, 4578 0x55A8).
+- **New 0xB0 check** (5771 0x6900-0x6930: header 0x3B0 = 1, flag 0x20
+  clear, fuse line 2 nibbles 4-5 set): skipped. Every CB sets flag 0x20
+  at entry (0x40C-0x41C). That r30 there is the CB's own header is
+  inferred.
+- **CD 8453** has CD 5770's zero-paired CF path (0xC80-0xCA4: with flag
+  0x1 the expected word is 0). Its slot gate and fuse path aren't checked
+  yet (W4; AGENTS.md's rule names CD 5770 only). Whether these CBs accept
+  the classic CDs isn't checked.
+- **Blocker: the CB resets the southbridge before it jumps to the CD**
+  (5771 0x6DA8, called at 0x71F8 between POST 0x3B and 0x3A). It rewrites
+  the PCI BARs and zeroes 21 device registers. Among them are
+  SFCX_DPHYSADDR (0xEA00C01C) and SFCX_MPHYSADDR (0xEA00C020), the DMA
+  targets the JTAG SMC writes at power-on (table entries 7 and 8).
+  - The same register tables are in CB 1923, 4578 and 6750, and in 1940,
+    4579 and CB_B 5774 (§4.8). They aren't in 1921, 4580, 5770 or 6723.
+  - So with these CBs, the DMA at 17559's first RTC query would go to PA
+    0, the HV, not the stage-0 page (inferred).
+  - Re-arming from the SMC after the CB doesn't work: the GPU's JTAG port
+    is closed by then (the user).
+
+Before an image for a new board is offered:
+- Its classic JTAG CD's CF check (CD 4580, 6723, 1921), done statically
+  as for CD 5770 (W4; AGENTS.md's fuse rule names CD 5770 only).
+- **Its NAND:** native `-t jtag2` builds only 16 MiB small-block images
+  (`xebuildBugFix/src/build.c:2702`). A big-block Jasper (256 or 512 MB)
+  needs its own SMC config block and stage-0 window for the chain.
+- **Xenon SMC:** done in `smc_jtag2.py`, which has a Xenon profile
+  (§4.1). xebuildBugFix accepts it as is: `smcHasJtag2Dma` searches for
+  the table bytes, and `pat2` finds the JTAG hack. Its known-modified list
+  only names it in the log.
+- Also check that `xebuild update` keeps the `[rawpatch]` line. Native
+  xeBuild support is §4.7.
 
 **W7. Phase 2 (optional, after JTAG2 is complete): split-CB first chain**
 (§4.8). Static checks first, answers in STATUS.md. Nothing is built until
@@ -750,7 +873,7 @@ window.
 | Something erases or rewrites SMC config block 0x3DF at run time | the next boot stops at 0x6A with no D-code | reflash. No 17559 kernel or xam code builds that address (scan); not ruled out: a writer that computes it from the flash geometry, or the SMC writing its own config |
 | An addon is placed after `jtag2` and silently dropped (addon carrier only) | W4 log and offset check | `-a jtag2` last, no options.ini addons |
 | freeboot hangs catching threads | H3: chain markers all posted, no XeLL | processors start before the trigger; check the IPI path; use the POST-stub landing |
-| Phase 2: CD 5774 treats a zero-paired CF differently from CD 5770 and opens a fuse path | (must never happen) | W7.2 before anything is built. Then H5 with no network and no update media |
+| Phase 2: CD 5774 treats a zero-paired CF differently from CD 5770 and opens a fuse path | (must never happen) | W7.2: it does treat it differently (no zero-pairing path; H5 stopped in CD). The JTAG CF is paired with the fused CF LDV, checked against fuse lines 7-11; CD 5774 then gives 0xD000. H5 again with no network and no update media |
 
 ## 7. Test setup
 
