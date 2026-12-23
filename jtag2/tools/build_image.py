@@ -24,8 +24,22 @@
   The CPU key is replaced with `<cpukey>` in every `work/xebuild` log, and
   that's asserted. (The 1BL key may stay: it's in every console's CPU,
   AGENTS.md.)
+- Variant `native` (PLAN.md §4.7): xebuildBugFix's `-t jtag2`, copied to
+  `work/xebuild/xeBuild_jtag2.exe` by hand. The version folder gets only
+  `_jtag2.ini` (`_jtag.ini` with the edit above, no `[rawpatch]`): no CF/CG
+  files and nothing in `bin/`, so the JTAG CF/CG come from the system update
+  and the stage 0 and chain are the exe's built-in ones. The command is
+  `xeBuild_jtag2.exe -t jtag2 -c falcon -d data_j2 -f 17559j2 -norandom -noenter -v <out>`.
+- Variant `native-split` (PLAN.md §4.8, phase 2): `native` with the first
+  chain's CB/CD 5770 swapped for CB_A, CB_B and CD 5774 from `common/`, which
+  makes `[falconbl]` 10 lines. Its images aren't for flashing until PLAN.md
+  W7.1 to W7.3 pass.
 
-usage: python build_image.py <variant> <full|dry> <out.bin>
+usage: python build_image.py <variant|native|native-split> <full|dry> <out.bin> [-v|-v2] [cfldv]
+  cfldv: the console's fused CF LDV, passed as xeBuild's -o cfldv=N instead of the LDV read from
+  the NAND's CF. It must be exactly the fused value (AGENTS.md, fuses).
+
+`-v2` is xeBuild's most verbose log (level 2); the default is `-v`.
 """
 
 import re
@@ -39,6 +53,7 @@ WORK = ROOT / "work" / "xebuild"
 OUT = ROOT / "jtag2" / "out"
 VER, DATA = "17559j2", "data_j2"
 SMC = {"full": OUT / "smc_jtag2.bin", "dry": OUT / "smc_jtag2_dry.bin"}
+NATIVE_EXE = WORK / "xeBuild_jtag2.exe"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jtag2_chain as J  # noqa: E402
 from su_extract import key1bl  # noqa: E402
@@ -77,31 +92,56 @@ def edit_ini(text):
     return "".join(lines)
 
 
+SPLIT = ["cba_5774.bin,53e96a15", "cbb_5774.bin,0d13b810", "cd_5774.bin,c677e4d4"]  # the lines and crcs of 17559/_retail.ini [falconbl]
+
+
+def split_ini(text):
+    """[falconbl] lines 1-2 (CB/CD 5770, the first chain) := CB_A, CB_B, CD 5774."""
+    lines = text.splitlines(keepends=True)
+    start = next(i for i, l in enumerate(lines) if l.strip().lower() == "[falconbl]")
+    first = start + 1
+    assert [l.split(",")[0].strip() for l in lines[first:first + 3]] == ["cb_5770.bin", "cd_5770.bin", "ce_1888.bin"]
+    eol = lines[first][len(lines[first].rstrip("\r\n")):]
+    lines[first:first + 2] = [s + eol for s in SPLIT]
+    return "".join(lines)
+
+
 def add_rawpatch(text, name, off):
     """[rawpatch] name,off before [security] (the parser ends a section at the next '[')."""
     assert "[rawpatch]" not in text.lower() and text.count("[security]") == 1
     return text.replace("[security]", "[rawpatch]\n%s,0x%X\n\n[security]" % (name, off))
 
 
-def main(variant, smc, out):
+def main(variant, smc, out, verbose="-v", cfldv=None):
+    assert verbose in ("-v", "-v2"), verbose
+    assert cfldv is None or 0 <= int(cfldv) <= 80, cfldv     # CF_LDV_MAX (xebuild.h)
+    assert cfldv is None or 0 <= int(cfldv) <= 80, cfldv     # CF_LDV_MAX (xebuild.h)
+    native = variant in ("native", "native-split")
     w3 = OUT / "w3" / variant
-    assert (w3 / "payload.bin").is_file() and SMC[smc].is_file()
+    assert SMC[smc].is_file() and (NATIVE_EXE.is_file() if native else (w3 / "payload.bin").is_file())
     ver = WORK / VER
     if ver.exists():
         shutil.rmtree(ver)
     shutil.copytree(WORK / "17559", ver)
-    raw = (w3 / "jtag2raw.bin").is_file()
-    assert raw != (w3 / "jtag2.bin").is_file()
-    ini = ver / "_jtag.ini"
-    text = edit_ini(ini.read_text(encoding="latin-1"))
-    if raw:
-        text = add_rawpatch(text, "jtag2raw.bin", J.RAW_NAND)
-        shutil.copyfile(w3 / "jtag2raw.bin", ver / "jtag2raw.bin")
-    ini.write_text(text, encoding="latin-1", newline="")
-    for src in (OUT / "cf_17559.bin", OUT / "cg_17559.bin"):
-        shutil.copyfile(src, ver / src.name)
-    for src in [w3 / "payload.bin"] + ([] if raw else [w3 / "jtag2.bin"]):
-        shutil.copyfile(src, ver / "bin" / src.name)
+    if native:
+        assert not list((ver / "bin").glob("payload*.bin")) and not (ver / "bin" / "jtag2chain.bin").exists()
+        assert not list(ver.glob("c[fg]_*.bin"))
+        text = edit_ini((ver / "_jtag.ini").read_text(encoding="latin-1"))
+        (ver / "_jtag2.ini").write_text(split_ini(text) if variant == "native-split" else text,
+                                        encoding="latin-1", newline="")
+    raw = not native and (w3 / "jtag2raw.bin").is_file()
+    if not native:
+        assert raw != (w3 / "jtag2.bin").is_file()
+        ini = ver / "_jtag.ini"
+        text = edit_ini(ini.read_text(encoding="latin-1"))
+        if raw:
+            text = add_rawpatch(text, "jtag2raw.bin", J.RAW_NAND)
+            shutil.copyfile(w3 / "jtag2raw.bin", ver / "jtag2raw.bin")
+        ini.write_text(text, encoding="latin-1", newline="")
+        for src in (OUT / "cf_17559.bin", OUT / "cg_17559.bin"):
+            shutil.copyfile(src, ver / src.name)
+        for src in [w3 / "payload.bin"] + ([] if raw else [w3 / "jtag2.bin"]):
+            shutil.copyfile(src, ver / "bin" / src.name)
 
     data = WORK / DATA
     if data.exists():
@@ -116,8 +156,10 @@ def main(variant, smc, out):
         secret[2].write_text(k.hex().upper(), encoding="ascii")
         shutil.copyfile(ROOT / "xebuild_folder" / "data" / "xell-2f.bin", data / "xell-2f.bin")
         shutil.copyfile(SMC[smc], data / "smc.bin")
-        cmd = [str(WORK / "xeBuild.exe"), "-t", "jtag", "-c", "falcon", "-d", DATA, "-f", VER,
-               *([] if raw else ["-a", "jtag2"]), "-norandom", "-noenter", "-v", out]
+        cmd = [str(NATIVE_EXE if native else WORK / "xeBuild.exe"), "-t", "jtag2" if native else "jtag",
+               "-c", "falcon", "-d", DATA, "-f", VER,
+               *([] if raw or native else ["-a", "jtag2"]), *(["-o", "cfldv=%d" % int(cfldv)] if cfldv else []),
+               "-norandom", "-noenter", verbose, out]
         log = WORK / ("build_%s.log" % Path(out).stem)
         with open(log, "wb") as f:
             rc = subprocess.run(cmd, cwd=WORK, stdout=f, stderr=subprocess.STDOUT).returncode
@@ -130,4 +172,4 @@ def main(variant, smc, out):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    main(*sys.argv[1:6])

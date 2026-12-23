@@ -54,9 +54,14 @@ Last updated: 2026-12-22
     "for now, yes make it the default"). The `jtag2` addon is the
     fallback. Both work on hardware.
 - **Native `-t jtag2` is implemented** (2026-12-23, PLAN.md §4.7 and the
-  xeBuild side of §4.8) in `xebuildBugFix`, branch `jtag2`, in the worktree
-  `C:\Users\Win11VM\Documents\GitHub\xebuildBugFix-jtag2`. Nothing is
-  committed. Its image matches `out_h3kvraw.bin` (the image that worked on
+  xeBuild side of §4.8) in `xebuildBugFix`, never committed. **Shelved
+  2026-12-23 at the user's request:** the 13 changed files are in
+  `xebuildBugFix`'s `stash@{0}` ("jtag2: native -t jtag2 and split-CB
+  first chain"). The checkout is back on `nand-1g` (d485ce2a). Branch
+  `jtag2` is still at master's 5feef3f0, with nothing of its own. Restore:
+  `git checkout jtag2` and `git stash pop`. `work/xebuild/xeBuild_jtag2.exe`
+  (3e019a95…) was built from that source. The worktree
+  `xebuildBugFix-jtag2` named before is gone. Its image matches `out_h3kvraw.bin` (the image that worked on
   hardware) except the build-time FS files. It hasn't been flashed (see
   "Native -t jtag2" below).
 - FullChain's `mfg-mode` branch, reviewed 2026-12-22, uses the same sealed
