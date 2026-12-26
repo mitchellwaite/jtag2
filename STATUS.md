@@ -313,6 +313,31 @@ Last updated: 2026-12-22
     flashed.
   - `image_check_j2.py` is tied to this console (known-good image, probe
     image, LDV 1), as the README says.
+- 2026-12-25 (the user's request): the files the tools need from other
+  repos are copied into `third_party/`, unmodified, with
+  `third_party/NOTICE.md`. The README credits them and links to them. The
+  copies:
+  - FullChain `dma.py`, `gadgets.py`, `iptv.py`, `rsa.py`, `nand.py` and
+    its `README.md` (`jtag2` 2d8feb2; byte-identical to the commit);
+  - XeBuild's `_build/17559/_jtag.ini` and `LICENSE` (MIT, d5a4a94).
+
+  The tools now import from `third_party/`:
+  - `jtag2_chain.py` (its branch check dropped), `image_check.py`,
+    `image_check_j2.py` and the IDA scripts `w1_frames.py` and
+    `w1_gadgets.py`;
+  - `w1_zeropair.py` reads the `_jtag.ini` copy;
+  - `su_extract.py` no longer tries XeBuild's dummy key files, so without
+    `--key` it stops.
+
+  The local `Xbox360FullChain/` and `XeBuild/` clones stay as read-only
+  references (still in `.gitignore`).
+
+  Checks:
+  - In a copy of the repo with neither clone, the generators give all five
+    h3kvraw inputs byte for byte.
+  - `image_check_j2.py h3kvraw` still passes on `out_h3kvraw.bin`.
+  - FullChain still has no licence file. Publishing these copies is the
+    user's call; the NOTICE says all rights stay with its authors.
 
 ## W1 answers (2026-12-21, static)
 

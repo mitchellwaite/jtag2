@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "Xbox360FullChain"))
+sys.path.insert(0, str(ROOT / "third_party" / "Xbox360FullChain"))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ida"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nand  # noqa: E402  (FullChain)

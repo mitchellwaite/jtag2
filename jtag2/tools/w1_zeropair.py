@@ -26,7 +26,7 @@ import capstone
 
 ROOT = Path(__file__).resolve().parents[2]
 BL = ROOT / "bl_blobs"
-JTAG_INI = ROOT / "XeBuild" / "_build" / "17559" / "_jtag.ini"
+JTAG_INI = ROOT / "third_party" / "XeBuild" / "_build" / "17559" / "_jtag.ini"   # third_party/NOTICE.md
 
 MD = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | capstone.CS_MODE_BIG_ENDIAN)
 

@@ -13,7 +13,7 @@ import sys
 
 import idb
 
-FC = os.path.join(idb.ROOT, "Xbox360FullChain")
+FC = os.path.join(idb.ROOT, "third_party", "Xbox360FullChain")
 sys.path.insert(0, FC)
 from gadgets import FUNCS, GADGETS  # noqa: E402
 

@@ -75,20 +75,23 @@ network, or repeated cold boots. The hardware log is in
 The examples assume xeBuild is in `C:\xeBuild` and this repository is in
 `C:\jtag2`. Run the Python tools from the repository root.
 
-### 1. Get the repository and its two references
+### 1. Get the repository
 
 ```powershell
 git clone <this repository's URL> C:\jtag2
-cd C:\jtag2
-git clone -b jtag2 https://github.com/kmx360/Xbox360FullChain
-git clone https://github.com/cOzInABox/XeBuild
 ```
 
-- **Xbox360FullChain:** the tools import its stage 0 and IPTV chain builders,
-  from its `jtag2` branch (tested at `2d8feb2`). This repository doesn't
-  include its files.
-- **XeBuild:** `su_extract.py` checks the CF/CG it extracts against the CRCs
-  in `XeBuild/_build/17559/_jtag.ini`.
+```powershell
+cd C:\jtag2
+```
+
+Everything the tools need from other projects is in `third_party/`, copied
+unmodified. [third_party/NOTICE.md](third_party/NOTICE.md) gives each file's
+source and commit:
+- five modules from Xbox360FullChain's `jtag2` branch, which give the stage
+  0 and IPTV chain builders;
+- xeBuild's `17559/_jtag.ini`, whose CRCs `su_extract.py` checks the
+  extracted CF/CG against.
 
 ### 2. Put your inputs in place
 
@@ -342,13 +345,23 @@ The patch area and freeboot are stock, and so is the second chain.
 - **The 17559 exploit chain:**
   [Xbox360FullChain](https://github.com/kmx360/Xbox360FullChain). Its IPTV
   chain, stage 0, ROP gadgets and "SMC/SFCX target" design are what JTAG2
-  runs. FullChain's SMC target existed only in its emulator. JTAG2 supplies
-  the real DMA.
+  runs. JTAG2 uses five of its modules, from the `jtag2` branch (commit
+  `2d8feb2`), in `third_party/Xbox360FullChain/`.
+  - FullChain's SMC target existed only in its emulator. JTAG2 supplies the
+    real DMA.
+  - Its README, included with the copied modules, credits these people:
+    - the `HvxIptvSetSessionKey` overflow was found independently by Mate
+      Kukri ([AI-assisted formal
+      verification](https://github.com/kukrimate/xbox-360-hypervisor-verification))
+      and [Lander Brandt](https://github.com/landaire/);
+    - Emma (InvoxiPlayGames) wrote the
+      [write-up](https://github.com/InvoxiPlayGames/x360-research/blob/master/exploits/iptv_session_key_overflow.md).
 - **The image builder:** xeBuild by cOz and team
-  ([cOzInABox/XeBuild](https://github.com/cOzInABox/XeBuild)), and
+  ([cOzInABox/XeBuild](https://github.com/cOzInABox/XeBuild), MIT). Its
+  `17559/_jtag.ini` and `LICENSE` are in `third_party/XeBuild/`. Also
   xeBuild reBuild.
 - **Prior work:** the classic JTAG SMC hack, and J-Runner's bootloader and
   SMC files.
 
-Xbox360FullChain has no licence file, so this repository doesn't include its
-code. The tools import it at run time from your own clone.
+Xbox360FullChain has no licence file. Its modules are included unmodified,
+and all rights stay with their authors.

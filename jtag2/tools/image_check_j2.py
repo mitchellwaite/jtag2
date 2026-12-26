@@ -79,7 +79,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(ROOT / "Xbox360FullChain"))
+sys.path.insert(0, str(ROOT / "third_party" / "Xbox360FullChain"))
 sys.path.insert(0, str(HERE / "ida"))
 sys.path.insert(0, str(HERE))
 import nand  # noqa: E402  (FullChain)

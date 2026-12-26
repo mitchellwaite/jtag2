@@ -81,12 +81,10 @@ import capstone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-sys.path.insert(0, os.path.join(ROOT, "Xbox360FullChain"))
+# FullChain's modules, copied from its jtag2 branch (2d8feb2); third_party/NOTICE.md.
+sys.path.insert(0, os.path.join(ROOT, "third_party", "Xbox360FullChain"))
 sys.path.insert(0, os.path.join(HERE, "ida"))
 sys.path.insert(0, HERE)
-# The FullChain modules come from its jtag2 branch (2d8feb2); its mfg-mode branch has no dma.py.
-if not os.path.exists(os.path.join(ROOT, "Xbox360FullChain", "dma.py")):
-    sys.exit("Xbox360FullChain isn't on its jtag2 branch: git -C Xbox360FullChain checkout jtag2")
 import dma  # noqa: E402  (FullChain)
 import exkv  # noqa: E402
 import iptv  # noqa: E402  (FullChain)

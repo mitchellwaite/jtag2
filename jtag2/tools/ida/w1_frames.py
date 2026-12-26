@@ -17,7 +17,7 @@ import sys
 
 import idb
 
-sys.path.insert(0, os.path.join(idb.ROOT, "Xbox360FullChain"))
+sys.path.insert(0, os.path.join(idb.ROOT, "third_party", "Xbox360FullChain"))
 import dma  # noqa: E402
 
 # EAs from ce_17559.bin.i64; each check below asserts the IDB name and bytes.

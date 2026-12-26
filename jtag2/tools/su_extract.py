@@ -5,16 +5,16 @@
 Defaults: su17559/su20076000_00000000 and jtag2/out/. Always prints the CF
 and CG headers, which are plaintext. With a real 1BL key it also writes
 cf_<ver>.bin and cg_<ver>.bin (decrypted, padded to 16 like suGetCF/suGetCG)
-and asserts that their xeBuild CRCs match XeBuild/_build/17559/_jtag.ini.
+and asserts that their xeBuild CRCs match XeBuild's _build/17559/_jtag.ini
+(third_party/XeBuild).
 
 Port of xeBuild-reBuild/src: stfsCheckHeader/stfsCheckHashes/stfsGetFile
 (stfs.c), suGetFile/suExtractBl (sysupdate.c:52-108), cfDecrypt/cgDecrypt
 (bootloaders.c:224-252).
 
 The 1BL key comes from FILE: either a "1blkey = <hex>" line (options.ini) or
-32 hex characters at the start (1blkey.txt). Without --key, xeBuild's own
-XeBuild/_build/1blkey.txt and mydata/options.ini are tried; both hold
-xeBuild's dummy key. A key counts only if its byte sum is KEY1BL_SUM
+32 hex characters at the start (1blkey.txt). Without --key it prints the
+headers and stops. A key counts only if its byte sum is KEY1BL_SUM
 (xebuild.h:283). It is never printed or written.
 """
 import argparse
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from w1_zeropair import ROOT, be16, be32, ini_crcs, xebuild_crc
 
-KEY_FILES = (ROOT / "XeBuild" / "_build" / "1blkey.txt", ROOT / "XeBuild" / "_build" / "mydata" / "options.ini")
+KEY_FILES = ()   # xeBuild's own key files hold only its dummy key, which never passes the byte-sum check
 
 # stfs.c:16-30, stfs.h:9-14, sysupdate.c:14-15
 HDR_HASH, HDR_SIZE, CONTENT_TYPE, TITLE_ID, TOP_HASH, SUPD = 0x32C, 0x340, 0x344, 0x360, 0x381, 0x971A
