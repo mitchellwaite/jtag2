@@ -291,6 +291,28 @@ Last updated: 2026-12-22
   first chain stays a classic JTAG CB (sequence 5 or lower), so JTAG2
   covers the consoles classic JTAG covers. Both split paths are blocked,
   because every CB_B has the same reset.
+- 2026-12-23 (the user's request): `README.md` for publishing the repo as
+  a proof of concept. It gives the stock-xeBuild steps for the h3kvraw image.
+  Checked before writing it:
+  - **A fresh clone** with only public inputs (FullChain `jtag2` 2d8feb2,
+    cOz's XeBuild repo, `SMCfzj.bin`, the xeBuild folder, the CPU key)
+    regenerates all of `jtag2/out`'s h3kvraw inputs byte for byte.
+    `su_extract.py` needs `XeBuild/_build/17559/_jtag.ini`.
+  - **The README's manual steps**, done by hand in a scratch xeBuild copy:
+    the image equals `out_h3kvraw.bin` except the 67 build-time FS pages.
+    The ini edit must stay inside `[falconbl]`, because every board's
+    section has the `cf_4532` lines. The scratch copy and its dump and key
+    copies are deleted.
+  - **cOz's xeBuild 1.22.669** (`XeBuild/_build`, copied to
+    `work/xebuild/xeBuild_122.exe`) gives `out_h3kvraw_122.bin`, sha256
+    `f4caba1a81fbb509cfcd9fb4a0f06baa7b6086e3cdaf233db83e8991ba4bb008`. It
+    differs from `out_h3kvraw.bin` only in the same FS pages and header
+    word 0x70: patch-slot size 0, where reBuild's `XEBUILD_FIXES` writes
+    0x10000. Its log says "Writing CG zeropair patch slot overflow data",
+    so `image_check_j2.py` rejects it on that line and on the header. Not
+    flashed.
+  - `image_check_j2.py` is tied to this console (known-good image, probe
+    image, LDV 1), as the README says.
 
 ## W1 answers (2026-12-21, static)
 
